@@ -113,4 +113,8 @@ The packaging script creates a local `.app` and a ZIP under `target/package.*` a
 
 Tests use fixtures for recording and delivery. They do not record audio or send prompts. If you [report an issue](https://github.com/Skeptomenos/walkie/issues), include your macOS and Hex versions, the input device and the steps to reproduce it. Please remove private prompts and session titles.
 
+## Ideas for later
+
+- **Optional voice commands:** Hold an assigned side button while squeezing the grip to speak a command such as “new paragraph.” With the grip alone, Walkie would still transcribe those words literally. This is an idea for a future version.
+
 [MIT license](LICENSE) · Independent project, unaffiliated with Teenage Engineering.
