@@ -16,6 +16,10 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
 
 ## Try your first recording
 
+**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.1.0), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first. The preview is ad-hoc signed and has not been notarized by Apple. Gatekeeper may block the download. You can build it locally instead.
+
+### Build from source
+
 1. On a Mac, install a recent stable [Rust toolchain](https://rustup.rs/) and Xcode Command Line Tools. Install and start Hex. Walkie expects its CLI at `/opt/homebrew/bin/hex`. Set up a local transcription model and allow Hex to use your microphone.
 2. Build and launch from a terminal:
 
@@ -62,7 +66,10 @@ cargo fmt --check
 cargo build --locked
 cargo test --locked
 cargo clippy --locked --all-targets
+bash macos/package.sh
 ```
+
+The packaging script creates a local `.app` and a ZIP under `target/package.*` and prints the archive’s SHA-256 checksum.
 
 Tests use fixtures for recording and delivery. They do not record audio or send prompts. If you [report an issue](https://github.com/Skeptomenos/walkie/issues), include your macOS and Hex versions, the input device and the steps to reproduce it. Please remove private prompts and session titles.
 
