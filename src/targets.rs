@@ -257,11 +257,50 @@ fn sessions(directory: &str) -> Result<Vec<Target>, String> {
 }
 
 pub fn send(target: &Target, text: &str) -> Result<(), String> {
-    if target.id.is_empty() {
-        return Err("Local preview cannot be sent".into());
-    }
     if text.trim().is_empty() {
         return Err("Empty message".into());
+    }
+    deliver(target, json!({"text":text}))
+}
+
+fn wave_payload(file: &Path) -> Result<Value, String> {
+    let path = file.to_str().ok_or("Invalid WAV path")?;
+    let name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Invalid WAV name")?;
+    let uri: String = path
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    Ok(
+        json!({"text":format!("Walkie RAW · WAV\n{path}"),"files":[{"uri":format!("file://{uri}"),"name":name}]}),
+    )
+}
+
+pub fn send_wave(target: &Target, file: &Path) -> Result<(), String> {
+    let root = std::env::home_dir()
+        .ok_or("Home unavailable")?
+        .join("Library/Application Support/Walkie/Raw");
+    if file.parent() != Some(root.as_path())
+        || file.extension().is_none_or(|e| e != "wav")
+        || file.canonicalize().as_deref().ok() != Some(file)
+        || !file.is_file()
+    {
+        return Err("RAW-Datei nicht verfügbar".into());
+    }
+    deliver(target, wave_payload(file)?)
+}
+
+fn deliver(target: &Target, payload: Value) -> Result<(), String> {
+    if target.id.is_empty() {
+        return Err("Local preview cannot be sent".into());
     }
     let path = format!("/api/session/{}", target.id);
     let (current, relative) = project(&target.directory)?;
@@ -277,7 +316,7 @@ pub fn send(target: &Target, text: &str) -> Result<(), String> {
     {
         return Err("Session changed. Refresh and select it again.".into());
     }
-    let response = api(&format!("{path}/prompt"), Some(json!({"text": text})))?;
+    let response = api(&format!("{path}/prompt"), Some(payload))?;
     let item = &response["data"];
     if item["type"] != "user" || item["sessionID"] != target.id || !item["id"].is_string() {
         return Err("Delivery unconfirmed. Check OpenCode before retrying.".into());
@@ -288,6 +327,13 @@ pub fn send(target: &Target, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn raw_file_is_a_local_attachment() {
+        let body = wave_payload(Path::new("/test dir/voice.wav")).unwrap();
+        assert_eq!(body["files"][0]["uri"], "file:///test%20dir/voice.wav");
+        assert_eq!(body["files"][0]["name"], "voice.wav");
+        assert_eq!(body["files"].as_array().unwrap().len(), 1);
+    }
     const ROOT: &str = "/fixture/workspace/personal";
 
     fn parse(row: &Value, project: &str, directory: &str) -> Option<Target> {

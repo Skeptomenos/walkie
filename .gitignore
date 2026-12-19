@@ -1,4 +1,5 @@
 /target/
+/macos/hex/node_modules/
 *.wav
 .DS_Store
 /AGENTS.md

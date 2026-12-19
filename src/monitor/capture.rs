@@ -1,0 +1,252 @@
+use super::{Panel, Port, Reading};
+use crate::usb_meter::{Meter, PACKET};
+use std::{
+    io::{BufReader, Read, Write},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+const READER: &str = include_str!("../../examples/walkie_reader.py");
+const LIMIT: u32 = 26367;
+type Result<T> = std::result::Result<T, &'static str>;
+
+pub(crate) enum Capture {
+    Ready,
+    Started,
+    Finished(Result<crate::audio::Take>),
+}
+pub(super) struct Request {
+    debug: bool,
+    events: mpsc::Sender<Capture>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Panel {
+    pub(crate) fn request(
+        &self,
+        cancel: Arc<AtomicBool>,
+        debug: bool,
+    ) -> Result<mpsc::Receiver<Capture>> {
+        let (events, rx) = mpsc::channel();
+        self.requests
+            .send(Request {
+                events,
+                cancel,
+                debug,
+            })
+            .map_err(|_| "USB nicht verfügbar")?;
+        Ok(rx)
+    }
+}
+
+struct Console<'a>(BufReader<&'a mut std::fs::File>);
+impl Console<'_> {
+    fn send(&mut self, command: &str) -> Result<()> {
+        let file = self.0.get_mut();
+        let line = format!("{command}\r");
+        let mut pending = line.as_bytes();
+        let start = Instant::now();
+        while !pending.is_empty() && start.elapsed() < Duration::from_secs(2) {
+            match file.write(pending) {
+                Ok(0) => return Err("USB getrennt"),
+                Ok(n) => pending = &pending[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                Err(_) => return Err("USB-Schreibfehler"),
+            }
+        }
+        pending.is_empty().then_some(()).ok_or("USB-Schreibfehler")
+    }
+    fn take(&mut self, mut bytes: &mut [u8]) -> Result<()> {
+        let start = Instant::now();
+        while !bytes.is_empty() {
+            match self.0.read(bytes) {
+                Ok(0) => return Err("USB getrennt"),
+                Ok(n) => bytes = &mut bytes[n..],
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && start.elapsed() < Duration::from_secs(2) =>
+                {
+                    std::thread::sleep(Duration::from_micros(400))
+                }
+                Err(_) => return Err("Keine USB-Antwort"),
+            }
+        }
+        Ok(())
+    }
+    fn prompt(&mut self) -> Result<String> {
+        let mut reply = Vec::new();
+        while reply.len() < 16384 {
+            let mut b = [0];
+            self.take(&mut b)?;
+            reply.push(b[0]);
+            if reply.ends_with(b">>> ") {
+                let text = String::from_utf8(reply).map_err(|_| "USB-Datenfehler")?;
+                if text.contains("Traceback") || text.contains("SyntaxError:") {
+                    return Err("Reader vom Mikrofon abgelehnt");
+                }
+                return Ok(text);
+            }
+        }
+        Err("USB-Antwort zu lang")
+    }
+    fn command(&mut self, cmd: &str) -> Result<String> {
+        self.send(cmd)?;
+        self.prompt()
+    }
+}
+
+fn record(port: &mut Port, cancel: &AtomicBool, debug: bool) -> Result<crate::audio::Take> {
+    let mut trace = debug.then(|| Vec::with_capacity(2640));
+    let started = std::time::SystemTime::now();
+    let mut link = Console(BufReader::new(&mut port.0));
+    let command = format!("_walkie_lab['stream']({LIMIT},True)");
+    link.send(&command)?;
+    let mut echo = vec![0; command.len() + 2];
+    link.take(&mut echo)?;
+    if echo != format!("{command}\r\n").as_bytes() {
+        return Err("USB-Start nicht bestätigt");
+    }
+    let mut meter = Meter::default();
+    let mut pcm = Vec::with_capacity(LIMIT as usize * 256);
+    for _ in 0..=LIMIT {
+        let mut packet = [0; PACKET];
+        link.take(&mut packet[..4])?;
+        if &packet[..4] == b"WALK" {
+            let trailer = link.prompt()?;
+            if !trailer.starts_with(&format!("IE_DONE {} True\r\n", meter.packets)) {
+                return Err("USB-Abschluss nicht bestätigt");
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Abgebrochen");
+            }
+            let rejected = if meter.packets == LIMIT {
+                Some("60 s erreicht · bitte kürzer diktieren")
+            } else if meter.sequence_errors != 0 || meter.timing_errors != 0 {
+                Some("USB-Aussetzer · bitte wiederholen")
+            } else if meter.seconds() < 0.25 || meter.peak <= 10 || meter.rms_db().is_none() {
+                Some("Zu kurz oder stumm · Regler prüfen")
+            } else {
+                None
+            };
+            let metadata=trace.map(|samples|serde_json::json!({
+                "started_unix_ms":started.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
+                "device":"EP-2350","firmware":"1.1.2","reader":"WL01","rate_hz":crate::usb_meter::RATE,
+                "format":"mono s16le","software_gain_db":0,"seconds":meter.seconds(),
+                "peak_pcm":meter.peak,"rms_dbfs":meter.rms_db(),"clipped":meter.clipped,
+                "packets":meter.packets,"sequence_errors":meter.sequence_errors,
+                "timing_errors":meter.timing_errors,"estimated_missing_blocks":meter.missing_blocks,
+                "trace_columns":["sample_offset","trim_adc","grip_0_255","keys_mask","fx_at_setup_plus_one","sample_at_setup"],
+                "trace":samples,"trim_endpoints":[11,4089],"rejected":rejected
+            }));
+            return Ok(crate::audio::Take {
+                trim: super::trim_percent(meter.trim),
+                pcm,
+                metadata,
+                rejected,
+            });
+        }
+        if &packet[..4] != b"WL01" {
+            let _ = link.prompt();
+            return Err("USB-Stream unterbrochen");
+        }
+        link.take(&mut packet[4..])?;
+        meter.push(&packet).map_err(|_| "Ungültiges Audiopaket")?;
+        if let Some(trace) = &mut trace
+            && (meter.packets - 1).is_multiple_of(10)
+        {
+            trace.push([
+                (meter.packets - 1) * 128,
+                meter.trim.into(),
+                packet[10].into(),
+                packet[11].into(),
+                packet[12].into(),
+                packet[13].into(),
+            ]);
+        }
+        if !cancel.load(Ordering::Relaxed) {
+            for block in packet[16..].as_chunks::<68>().0 {
+                pcm.extend_from_slice(&block[4..]);
+            }
+        }
+    }
+    Err("USB-Limit überschritten")
+}
+
+fn prepare(port: &mut Port) -> Result<()> {
+    let mut link = Console(BufReader::new(&mut port.0));
+    if !link
+        .command(
+            "print('_walkie_lab' not in globals() or _walkie_lab.get('owner')=='walkie-wl01')",
+        )?
+        .contains("\r\nTrue\r\n")
+    {
+        return Err("USB-Reader belegt · neu verbinden");
+    }
+    link.command("_walkie_lab=dict(owner='walkie-wl01',ui=ui,fx_pos=fx_pos,sam_pos=sam_pos)")?;
+    for part in READER.trim().split("\n\n") {
+        let code = part
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .map(|l| {
+                let body = l.trim_start();
+                format!("{}{}", " ".repeat((l.len() - body.len()) / 4), body)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Err(e) = link.command(&format!("exec({code:?},_walkie_lab)")) {
+            let _ = link.command("del _walkie_lab");
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn run(
+    job: Request,
+    port: Result<&mut Port>,
+    wake: &rune::Waker,
+    tx: &mpsc::SyncSender<Reading>,
+) {
+    let result = port.and_then(|port| {
+        if job.cancel.load(Ordering::Relaxed) {
+            return Err("Abgebrochen");
+        }
+        prepare(port)?;
+        let mut released = false;
+        let result = loop {
+            if job.cancel.load(Ordering::Relaxed) {
+                break Err("Abgebrochen");
+            }
+            let sample = match port.read_sample(false) {
+                Ok(s) => s,
+                Err(e) => break Err(e),
+            };
+            let _ = tx.try_send(Ok((sample, Instant::now())));
+            wake();
+            if !released && sample.raw < 0.1 {
+                released = true;
+                let _ = job.events.send(Capture::Ready);
+                wake();
+            }
+            if released && sample.raw >= 0.3 {
+                if job.cancel.load(Ordering::Relaxed) || job.events.send(Capture::Started).is_err()
+                {
+                    break Err("Abgebrochen");
+                }
+                wake();
+                break record(port, &job.cancel, job.debug);
+            }
+            std::thread::sleep(Duration::from_millis(12));
+        };
+        Console(BufReader::new(&mut port.0)).command("del _walkie_lab")?;
+        result
+    });
+    let _ = job.events.send(Capture::Finished(result));
+    wake();
+}

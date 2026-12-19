@@ -38,10 +38,12 @@ The **×** hides the window. Click the microphone in the menu bar to bring it ba
 
 For delivery, Walkie expects the OpenCode CLI at `~/.local/bin/opencode` with a running service that supports `opencode api`. Discovery is limited to `~/workspace/personal`, including nested Git repositories and worktrees. It skips archived sessions and child sessions. If the directory is absent, Walkie stays in local preview.
 
-- **O · Refresh** — scan for sessions. Large workspaces can take a while.
-- **W · Session** — cycle through destinations, or click the session title and pick a row.
+The source build uses **A / S / D**. The v0.1.1 download and screenshots use **O / W / G** respectively.
+
+- **A · Refresh** — scan for sessions. Large workspaces can take a while.
+- **S · Session** — cycle through destinations, or click the session title and pick a row.
 - **Space · Record** — hold to dictate. The destination stays locked through review.
-- **G · Send** — submit the reviewed draft to the selected session. Check the project and title first.
+- **D · Send** — submit the reviewed draft to the selected session. Check the project and title first.
 - **Esc · Discard** — close the picker or discard a draft.
 
 Away from the window, try holding **Control + Option + Shift + R**. A small recording indicator appears while you speak. Return to Walkie to review the draft. If you recorded locally, discard it and select a session before recording again.
@@ -50,11 +52,31 @@ Away from the window, try holding **Control + Option + Shift + R**. A small reco
 
 ## USB sensor monitor
 
-Connect one EP-2350 running firmware 1.1.2 with a USB-C data cable. Close any other serial monitor. With Walkie idle, click the pulse icon or press **M**. Press **M** or **Esc** to return. If the device disconnects, reconnect it and reopen the panel.
+Connect one EP-2350 running firmware 1.1.2 with a USB-C data cable. Close any other serial monitor. In the source build, the microphone illustration mirrors grip travel, side buttons and both LED banks. Walkie reconnects automatically. Click the pulse icon or press **M** for details. Press **M** or **Esc** to return.
 
-Walkie sends sensor queries to the device’s MicroPython console while this panel is open. It installs no files. The dots show FX and sample slot selections. The meters show grip position and shake intensity, with the highest shake reading since opening. X, Y and Z are raw accelerometer readings. The bottom row mirrors button presses. The last release shows the approximate hold time in milliseconds. Very short taps may fall between samples.
+Walkie sends sensor queries to the device’s MicroPython console while the window is open (only in the panel in v0.1.1). Hide the window to release the port. It installs no files. The dots show FX and sample slot selections. The meters show grip position and shake intensity, with the highest shake reading since opening. X, Y and Z are raw accelerometer readings. The bottom row mirrors button presses. The last release shows the approximate hold time in milliseconds. Very short taps may fall between samples.
 
 Recording and sending are disabled in this view. The hardware’s own effects and sample playback remain active.
+
+### USB grip dictation (experimental source build)
+
+With the main window open, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully before 60 seconds. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. The sensor and audio panels and hidden window disable grip dictation. Space still uses Hex's regular input.
+
+The first USB attempt streams a WAV in memory to the running Hex desktop API with segment timestamps, Cohere Transcribe 2 and German. Enable **Timestamps in API transcripts** in Hex Labs. This requires `/opt/homebrew/bin/node` (20.3+), the installed model and the Hex SDK. For local debug builds run `npm ci --prefix macos/hex --ignore-scripts`; packaging installs the pinned SDK into the app using npm. The helper starts on demand and is reused. If unavailable, Walkie uses the Hex CLI and its selected model. Gain retries also use the CLI. Each CLI attempt removes its private temporary WAV when Hex returns.
+
+The experimental reader runs in RAM on firmware 1.1.2 and temporarily changes audio DMA routing. Avoid disconnecting or quitting during capture. If interrupted, release the grip and power-cycle the mic before retrying. No firmware or device files are installed.
+
+### USB audio lab (source build)
+
+USB dictation makes at most four Hex attempts: original, +9 dB, +15 dB, then peak normalization to −2 dBFS. Each retry starts from the original PCM and respects the same peak ceiling. Walkie skips duplicate gains and stops on text or operational errors. If speech remains undetected, it shows the last measured dial position and suggests a setting or a closer speaking distance. Debug JSON records each attempt. Saved WAVs and RAW mode remain unchanged.
+
+**DBG (B)** keeps completed USB takes as WAV and JSON in `~/Library/Application Support/Walkie/Debug`. The JSON includes sensor history, packet and level statistics, rejection reasons and, when available, the local Hex result and model. Cancelled or interrupted streams are excluded. Debug defaults off and resets when the window closes.
+
+**RAW (R)** toggles while idle. Each take saves an unprocessed mono 56,250 Hz 16-bit WAV in `~/Library/Application Support/Walkie/Raw` without calling Hex. With DBG enabled, the JSON sits beside that WAV. **D** submits the WAV attachment and its local path to the selected personal session. [OpenCode V2](https://opencode.ai/docs/attachments) excludes audio from model input; local tools can use the path. **Esc** clears the draft. Saved files remain until manually deleted, including after sending or discarding.
+
+Press **L** or click the vertical bars to sample the EP-2350's digital output on firmware 1.1.2. Only peak and mean-square measurements cross USB alongside the controls. The plot shows sampled peaks, not continuous audio. Brief transients can be missed. No recording is saved.
+
+Hold the grip, speak, release, then click **A merken** to keep the first peak as a reference. Repeat at the same distance. The difference is the second peak minus the first in dB. **Zurücksetzen** clears both. **L** or **Esc** exits. This experiment does not change Hex's recording input.
 
 ## The hardware behind Walkie
 

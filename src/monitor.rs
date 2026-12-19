@@ -1,4 +1,8 @@
 use super::{Color, El, col, label, rgb, row};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     io::{Read, Write},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
@@ -7,10 +11,12 @@ use std::{
 };
 
 const NAMES: [&str; 4] = ["Orange", "Weiß", "Grau", "Griff"];
-const QUERY:&[u8]=b"print('W:',[ui.sw(2),ui.sw(1),ui.sw(0),ui.sw(4),ui.handle(),ui.handle_raw(),fx_pos,sam_pos,ui.shaker()]+ui.acc())\r";
+const QUERY:&[u8]=b"print('W:',[ui.sw(2),ui.sw(1),ui.sw(0),ui.sw(4),ui.handle(),ui.handle_raw(),fx_pos,sam_pos,ui.shaker()]+ui.acc()+[ui.adc()[3]])\r";
 
 #[derive(Default, Clone, Copy)]
 struct Sample {
+    trim: u8,
+    level: Option<(u16, f32)>,
     down: [bool; 4],
     grip: f32,
     raw: f32,
@@ -20,16 +26,27 @@ struct Sample {
     axes: [i32; 3],
 }
 
+fn trim_percent(adc: u16) -> u8 {
+    ((f32::from(adc) - 11.) / 4078. * 100.)
+        .round()
+        .clamp(0., 100.) as u8
+}
+
 fn parse(line: &str) -> Option<Sample> {
-    let v: [f32; 12] = serde_json::from_str(line.strip_prefix("W: ")?).ok()?;
+    let v: [f32; 13] = serde_json::from_str(line.strip_prefix("W: ")?).ok()?;
     if !v[..4].iter().all(|&x| x == 0. || x == 1.)
         || ![-1., 0., 1., 2., 3.].contains(&v[6])
         || ![0., 1., 2., 3.].contains(&v[7])
         || !v.iter().all(|x| x.is_finite())
+        || !(0.0..=4095.).contains(&v[12])
+        || v[12].fract() != 0.
     {
         return None;
     }
     Some(Sample {
+        // Measured end stops on firmware 1.1.2. Position, not audio gain.
+        trim: trim_percent(v[12] as u16),
+        level: None,
         down: [v[0] == 0., v[1] == 0., v[2] == 0., v[3] == 1.],
         grip: v[4],
         raw: v[5],
@@ -99,10 +116,13 @@ impl Port {
             Ok(Self(f, original))
         }
     }
-    fn read_sample(&mut self) -> Result<Sample, &'static str> {
+    fn read_sample(&mut self, lab: bool) -> Result<Sample, &'static str> {
         let err = "Keine Sensordaten · USB prüfen";
+        if lab {
+            self.0.write_all(LAB_PREFIX).map_err(|_| err)?;
+        }
         self.0.write_all(QUERY).map_err(|_| err)?;
-        let mut buf = [0; 1024];
+        let mut buf = [0; 2048];
         let mut used = 0;
         let start = Instant::now();
         while used < buf.len() && start.elapsed() < Duration::from_millis(500) {
@@ -115,14 +135,30 @@ impl Port {
                 Err(_) => break,
             }
             if buf[..used].ends_with(b">>> ") {
-                return std::str::from_utf8(&buf[..used])
-                    .ok()
-                    .and_then(|s| s.lines().find_map(parse))
-                    .ok_or(err);
+                let text = std::str::from_utf8(&buf[..used]).map_err(|_| err)?;
+                let mut sample = text.lines().find_map(parse).ok_or(err)?;
+                if lab {
+                    sample.level = Some(
+                        text.lines()
+                            .find_map(parse_level)
+                            .ok_or("Audioformat nicht erkannt")?,
+                    );
+                }
+                return Ok(sample);
             }
         }
         Err(err)
     }
+}
+
+// Inspect the inactive half of the 1.1.2 output ring. Only statistics leave the mic.
+const LAB_PREFIX:&[u8]=b"exec(\"import uctypes as u,struct as s\\na,b,c,d=s.unpack('<4I',u.bytes_at(0x50000000,16))\\nif a&~511==0x20008c00 and b==0x50200010 and d&0x1f01==0x901:\\n x=u.bytes_at(0x20008c00+((a&256)^256),256)\\n v=[abs(s.unpack_from('<h',x,i)[0]) for i in range(2,256,8)]\\n print('L:',max(v),sum(k*k for k in v)//32)\",{});";
+
+fn parse_level(line: &str) -> Option<(u16, f32)> {
+    let (a, b) = line.strip_prefix("L: ")?.split_once(' ')?;
+    let peak = a.parse::<u16>().ok()?;
+    let power = b.parse::<u32>().ok()?;
+    (peak <= 32768 && power <= u32::from(peak).pow(2)).then_some((peak, (power as f32).sqrt()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,6 +169,7 @@ enum Event {
 
 #[derive(Default)]
 struct Monitor {
+    connected: Option<Instant>,
     sample: Option<Sample>,
     pressed: [Option<Instant>; 4],
     last: Option<Event>,
@@ -140,6 +177,7 @@ struct Monitor {
 }
 impl Monitor {
     fn update(&mut self, s: Sample, now: Instant) {
+        self.connected.get_or_insert(now);
         if let Some(old) = self.sample {
             for i in 0..4 {
                 if old.down[i] == s.down[i] {
@@ -158,23 +196,76 @@ impl Monitor {
     }
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub(super) struct Twin {
+    pub trim: Option<u8>,
+    pub grip: f32,
+    pub buttons: [bool; 3],
+    pub fx: u8,
+    pub sample: u8,
+}
+impl From<Sample> for Twin {
+    fn from(s: Sample) -> Self {
+        let [orange, white, grey, _] = s.down;
+        // Quantize sub-pixel jitter so a resting microphone stays still.
+        Self {
+            trim: Some(s.trim),
+            grip: (s.raw.clamp(0., 1.) * 50.).round() / 50.,
+            buttons: [orange, white, grey],
+            fx: s.fx,
+            sample: s.sample,
+        }
+    }
+}
 type Reading = Result<(Sample, Instant), &'static str>;
+mod capture;
+pub(super) use capture::Capture;
 pub(super) struct Panel {
+    requests: mpsc::Sender<capture::Request>,
+    lab: Arc<AtomicBool>,
+    history: [u16; 80],
+    maximum: u16,
+    reference: Option<u16>,
+    _stop: mpsc::Sender<()>,
     values: Monitor,
     rx: mpsc::Receiver<Reading>,
     error: Option<&'static str>,
 }
 impl Panel {
+    pub fn demo() -> Self {
+        let mut p = Self::open(None);
+        p.set_lab(true);
+        for (i, v) in p.history.iter_mut().enumerate() {
+            let t = i as f32;
+            *v = (8. + 1900. * (t * 0.15).sin().powi(6) * (t * 1.7).cos().abs()) as u16;
+        }
+        p.maximum = *p.history.iter().max().unwrap();
+        p.values.sample = Some(Sample {
+            raw: 1.,
+            level: Some((p.history[79], p.history[79] as f32 * 0.65)),
+            ..Default::default()
+        });
+        p
+    }
     pub fn open(wake: Option<rune::Waker>) -> Self {
         let (tx, rx) = mpsc::sync_channel(8);
+        let (stop, cancel) = mpsc::channel();
+        let (requests, jobs) = mpsc::channel();
+        let lab = Arc::new(AtomicBool::new(false));
+        let enabled = lab.clone();
         if !cfg!(test)
             && let Some(wake) = wake
         {
             std::thread::spawn(move || {
                 let mut port = Port::open();
                 loop {
+                    if let Ok(job) = jobs.try_recv() {
+                        capture::run(job, port.as_mut().map_err(|e| *e), &wake, &tx);
+                    }
                     let reading = match &mut port {
-                        Ok(p) => p.read_sample().map(|s| (s, Instant::now())),
+                        Ok(p) => p
+                            .read_sample(enabled.load(Ordering::Relaxed))
+                            .map(|s| (s, Instant::now())),
                         Err(e) => Err(*e),
                     };
                     if tx.send(reading).is_err() {
@@ -182,31 +273,87 @@ impl Panel {
                     }
                     wake();
                     if reading.is_err() {
-                        break;
+                        drop(port);
+                        if !matches!(
+                            cancel.recv_timeout(Duration::from_secs(2)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            break;
+                        }
+                        port = Port::open();
+                    } else {
+                        std::thread::sleep(Duration::from_millis(15));
                     }
-                    std::thread::sleep(Duration::from_millis(15));
                 }
             });
         }
         Self {
+            requests,
+            lab,
+            history: [0; 80],
+            maximum: 0,
+            reference: None,
+            _stop: stop,
             values: Monitor::default(),
             rx,
             error: None,
         }
     }
-    pub fn poll(&mut self) -> bool {
+    pub fn twin(&self) -> Option<Twin> {
+        self.values.sample.map(Twin::from)
+    }
+    pub fn reset_peak(&mut self) {
+        self.values.peak = 0.;
+    }
+    pub fn in_lab(&self) -> bool {
+        self.lab.load(Ordering::Relaxed)
+    }
+    pub fn set_lab(&mut self, on: bool) {
+        self.reference = None;
+        self.lab.store(on, Ordering::Relaxed);
+        self.history.fill(0);
+        self.maximum = 0;
+        if let Some(s) = &mut self.values.sample {
+            s.level = None;
+        }
+    }
+    pub fn poll(&mut self, monitor: bool) -> bool {
+        let before = self.twin();
         let mut changed = false;
         while let Ok(r) = self.rx.try_recv() {
             changed = true;
             match r {
-                Ok((s, t)) => self.values.update(s, t),
+                Ok((s, t)) => {
+                    if self.in_lab()
+                        && let Some((peak, _)) = s.level
+                    {
+                        self.history.rotate_left(1);
+                        self.history[79] = peak;
+                        self.maximum = self.maximum.max(peak);
+                    }
+                    self.error = None;
+                    self.values.update(s, t)
+                }
                 Err(e) => {
+                    self.reference = None;
+                    self.history.fill(0);
+                    self.maximum = 0;
                     self.values = Monitor::default();
                     self.error = Some(e)
                 }
             }
         }
-        changed
+        // The first USB wake can arrive before the native window is presented.
+        if monitor
+            || self
+                .values
+                .connected
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
+            changed
+        } else {
+            before != self.twin()
+        }
     }
     pub fn display(&self) -> El {
         let orange = rgb(0xff7235);
@@ -227,8 +374,125 @@ impl Panel {
                         .w_full()
                         .wrap(),
                 )
-                .child(label("M · zurück", 13., 500., dim));
+                .child(label("Esc · zurück", 13., 500., dim));
         };
+        if self.in_lab() {
+            let Some((peak, rms)) = s.level else {
+                return panel.center().child(label("Pegel …", 15., 500., dim));
+            };
+            let db = |v: f32| 20. * (v / 32768.).log10();
+            let number = |v: f32| {
+                if v == 0. {
+                    "−∞".to_owned()
+                } else {
+                    format!("{:.1}", db(v))
+                }
+            };
+            let mut plot = row().w_full().h(84.).items_center().gap(1.);
+            for p in self.history {
+                let h = ((db(p as f32) + 80.) / 80.).clamp(0., 1.);
+                plot = plot.child(col().grow(1.).h((h * 84.).max(1.)).fill(if p >= 32767 {
+                    rgb(0xff4433)
+                } else if h > 0.15 {
+                    orange
+                } else {
+                    rgb(0x71736d)
+                }));
+            }
+            return panel
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .child(label("USB  /  PEGEL", 12., 600., dim))
+                        .child(col().grow(1.))
+                        .child(label(
+                            &format!("Griff {:.0} %", s.raw * 100.),
+                            13.,
+                            500.,
+                            dim,
+                        )),
+                )
+                .child(
+                    row()
+                        .items_center()
+                        .gap(8.)
+                        .child(label(&number(peak as f32), 32., 600., Color::WHITE))
+                        .child(label("dBFS", 13., 500., dim))
+                        .child(col().grow(1.))
+                        .child(label(
+                            if self.maximum >= 32767 {
+                                "CLIP"
+                            } else if s.raw < 0.1 {
+                                "Griff drücken"
+                            } else {
+                                "LIVE"
+                            },
+                            13.,
+                            600.,
+                            orange,
+                        )),
+                )
+                .child(plot)
+                .child(
+                    row()
+                        .w_full()
+                        .child(label(&format!("RMS  {}", number(rms)), 14., 500., dim))
+                        .child(col().grow(1.))
+                        .child(label(
+                            &format!("Max  {}", number(self.maximum as f32)),
+                            14.,
+                            600.,
+                            Color::WHITE,
+                        )),
+                )
+                .child(col().grow(1.))
+                .child(
+                    row()
+                        .items_center()
+                        .w_full()
+                        .child(
+                            label(
+                                &match self.reference {
+                                    Some(v) if self.maximum > 0 => format!(
+                                        "Δ {:+.1} dB",
+                                        db(self.maximum as f32) - db(v as f32)
+                                    ),
+                                    Some(v) => format!("A {}", number(v as f32)),
+                                    None => "A merken".into(),
+                                },
+                                13.,
+                                550.,
+                                orange,
+                            )
+                            .role("button")
+                            .key("compare-level")
+                            .help("Max als Referenz A speichern und Messung B starten")
+                            .cursor(rune::Cursor::Pointer)
+                            .on_press(|s: &mut super::State| {
+                                if let Some(p) = &mut s.sensors
+                                    && p.maximum > 0
+                                {
+                                    p.reference = Some(p.maximum);
+                                    p.maximum = 0;
+                                    p.history.fill(0);
+                                }
+                            }),
+                        )
+                        .child(col().grow(1.))
+                        .child(
+                            label("Zurücksetzen", 13., 550., orange)
+                                .role("button")
+                                .key("reset-level")
+                                .cursor(rune::Cursor::Pointer)
+                                .on_press(|s: &mut super::State| {
+                                    if let Some(p) = &mut s.sensors {
+                                        p.set_lab(true);
+                                    }
+                                }),
+                        ),
+                );
+        }
         let leds = |name: &str, n: u8, color| {
             let mut r = row()
                 .items_center()
@@ -249,7 +513,7 @@ impl Panel {
                 .w_full()
                 .child(leds("FX", s.fx, orange))
                 .child(col().grow(1.))
-                .child(leds("SAM", s.sample, rgb(0xbde87b)))
+                .child(leds("SAM", s.sample, Color::WHITE))
                 .child(col().grow(1.))
                 .child(label("USB", 12., 600., dim)),
         );
@@ -339,21 +603,16 @@ impl Panel {
                     .grow(1.)
                     .items_center()
                     .gap(8.)
-                    .child(
-                        col().size(62., 46.).radius(5.).fill(rgb(0x393a37)).child(
-                            col()
-                                .size(62., 42.)
-                                .radius(5.)
-                                .mt(if down { 4. } else { 0. })
-                                .center()
-                                .fill(rgb(color))
-                                .child(col().size(13., 13.).radius(7.).fill(if down {
-                                    rgb(0xbde87b)
-                                } else {
-                                    rgb(0x30312e)
-                                })),
-                        ),
-                    )
+                    .child(super::key_surface(
+                        rgb(color),
+                        rgb([0xb54112, 0xa6a59f, 0x292a28][i]),
+                        down,
+                        col().size(11., 11.).radius(5.5).fill(if down {
+                            rgb(0xbde87b)
+                        } else {
+                            rgb(0x30312e)
+                        }),
+                    ))
                     .child(label(NAMES[i], 12., 550., rgb(0x191a18))),
             );
         }
@@ -365,11 +624,75 @@ impl Panel {
 mod tests {
     use super::*;
     #[test]
+    fn level_bounds_and_reset() {
+        assert_eq!(parse_level("L: 32768 1073741824"), Some((32768, 32768.)));
+        assert_eq!(parse_level("L: 0 0"), Some((0, 0.)));
+        assert_eq!(parse_level("L: 8 65"), None);
+        assert_eq!(parse_level("L: 32769 1"), None);
+        let mut p = Panel::demo();
+        p.set_lab(false);
+        assert!(!p.in_lab());
+        assert_eq!(p.maximum, 0);
+        assert_eq!(p.history, [0; 80]);
+    }
+    #[test]
+    fn twin_tracks_physical_controls_independently() {
+        for i in 0..3 {
+            let mut s = parse("W: [1,1,1,1,0.2,0.5,2,1,0,0,0,0,2200]").unwrap();
+            s.down[i] = true;
+            let twin = Twin::from(s);
+            assert_eq!(twin.grip, 0.5);
+            assert_eq!((twin.fx, twin.sample), (3, 2));
+            assert!(twin.buttons[i]);
+            assert_eq!(twin.buttons.iter().filter(|b| **b).count(), 1);
+        }
+    }
+    #[test]
+    fn unplug_clears_held_twin_and_reconnect_restores_it() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut p = Panel {
+            requests: mpsc::channel().0,
+            lab: Default::default(),
+            history: [0; 80],
+            maximum: 0,
+            reference: None,
+            _stop: mpsc::channel().0,
+            values: Monitor::default(),
+            rx,
+            error: None,
+        };
+        let r = Ok((
+            parse("W: [0,1,1,1,1,1,-1,3,0,0,0,0,11]").unwrap(),
+            Instant::now(),
+        ));
+        for reading in [r, Err("offline"), r] {
+            tx.send(reading).unwrap();
+            assert!(p.poll(false));
+            assert_eq!(p.twin().is_some(), reading.is_ok());
+        }
+    }
+    #[test]
     fn firmware_polarity_and_slots() {
-        let s = parse("W: [0, 1, 0, 1, 0.8, 0.7, -1, 3, 0.41, -80, 90, 16000]").unwrap();
+        let s = parse("W: [0, 1, 0, 1, 0.8, 0.7, -1, 3, 0.41, -80, 90, 16000,2200]").unwrap();
         assert_eq!(s.down, [true, false, true, true]);
         assert_eq!((s.fx, s.sample), (0, 4));
         assert!(parse("W: [0,1]").is_none());
+    }
+    #[test]
+    fn trim_tracks_measured_stops_and_disconnect() {
+        for (adc, percent) in [
+            (10, 0),
+            (11, 0),
+            (2050, 50),
+            (2200, 54),
+            (4089, 100),
+            (4091, 100),
+        ] {
+            let s = parse(&format!("W: [1,1,1,0,0,0,-1,0,0,0,0,0,{adc}]")).unwrap();
+            assert_eq!(Twin::from(s).trim, Some(percent));
+        }
+        assert!(parse("W: [1,1,1,0,0,0,-1,0,0,0,0,0,4096]").is_none());
+        assert_eq!(Twin::default().trim, None);
     }
     #[test]
     fn edges_are_timed_from_samples() {

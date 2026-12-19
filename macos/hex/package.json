@@ -1,0 +1,5 @@
+{
+  "name": "walkie-hex",
+  "private": true,
+  "dependencies": { "@kitlangton/hex": "0.3.0" }
+}

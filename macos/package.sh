@@ -12,6 +12,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
 cp macos/Info.plist "$app/Contents/"
 cp target/release/walkie "$app/Contents/MacOS/"
 cp LICENSE "$app/Contents/Resources/"
+bridge="$app/Contents/Resources/hex"
+mkdir -p "$bridge"
+cp macos/hex/{package.json,package-lock.json,transcribe.mjs,LICENSE.hex} "$bridge/"
+npm ci --prefix "$bridge" --ignore-scripts --no-audit --no-fund
 sips -s format png macos/Walkie.svg --out "$out/Walkie.png" >/dev/null
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$out/Walkie.png" --out "$icons/icon_${size}x${size}.png" >/dev/null

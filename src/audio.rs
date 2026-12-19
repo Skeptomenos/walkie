@@ -3,6 +3,334 @@ use std::time::{Duration, Instant};
 
 const HEX: &str = "/opt/homebrew/bin/hex";
 
+#[derive(Default)]
+pub(crate) struct Take {
+    pub trim: u8,
+    pub pcm: Vec<u8>,
+    pub metadata: Option<serde_json::Value>,
+    pub rejected: Option<&'static str>,
+}
+
+fn save(
+    root: &std::path::Path,
+    pcm: &[u8],
+    metadata: Option<&serde_json::Value>,
+) -> std::io::Result<std::path::PathBuf> {
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    };
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)?;
+    let info = fs::symlink_metadata(root)?;
+    if !info.is_dir() || info.permissions().mode() & 0o077 != 0 {
+        return Err(std::io::Error::other("Private folder required"));
+    }
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = root.join(format!("walkie-{id}.wav"));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let mut file = options.open(&path)?;
+    file.write_all(&wav_header(pcm.len() as u32))?;
+    file.write_all(pcm)?;
+    if let Some(data) = metadata {
+        let json = options.open(path.with_extension("json"))?;
+        serde_json::to_writer_pretty(json, data)?;
+    }
+    Ok(path)
+}
+
+pub fn process(mut take: Take, raw: bool) -> crate::ResultEvent {
+    use crate::ResultEvent;
+    let start = Instant::now();
+    let result = if raw {
+        None
+    } else {
+        Some(match take.rejected {
+            Some(e) => Err(e.to_owned()),
+            None => dictate(&take.pcm, take.trim, take.metadata.as_mut()),
+        })
+    };
+    if let Some(data) = take.metadata.as_mut() {
+        data["raw"] = raw.into();
+        data["walkie_version"] = env!("CARGO_PKG_VERSION").into();
+        data["hex_invoked"] = (!raw && take.rejected.is_none()).into();
+        data["processing_ms"] = serde_json::json!(start.elapsed().as_millis());
+        data["hex_result"] = match &result {
+            Some(Ok(text)) => serde_json::json!({"text":text}),
+            Some(Err(error)) => serde_json::json!({"error":error}),
+            None => serde_json::Value::Null,
+        };
+        if !raw
+            && take.rejected.is_none()
+            && let Ok(status) = Command::new(HEX).arg("status").output()
+        {
+            let text = String::from_utf8_lossy(&status.stdout);
+            data["hex_model"] = serde_json::json!(
+                text.lines()
+                    .find_map(|s| s.strip_prefix("Model"))
+                    .map(str::trim)
+            );
+            data["hex_version"] = serde_json::json!(text.split_whitespace().nth(1));
+        }
+    }
+    let saved = if raw || take.metadata.is_some() {
+        std::env::home_dir().and_then(|home| {
+            save(
+                &home.join(if raw {
+                    "Library/Application Support/Walkie/Raw"
+                } else {
+                    "Library/Application Support/Walkie/Debug"
+                }),
+                &take.pcm,
+                take.metadata.as_ref(),
+            )
+            .ok()
+        })
+    } else {
+        None
+    };
+    if raw {
+        return ResultEvent::Raw(
+            saved.ok_or_else(|| "WAV konnte nicht gespeichert werden".into()),
+            take.rejected,
+        );
+    }
+    let result = result.unwrap();
+    if take.metadata.is_some() && saved.is_none() {
+        return ResultEvent::DebugFailed(result);
+    }
+    ResultEvent::UsbTranscript(result)
+}
+
+fn wav_header(bytes: u32) -> Vec<u8> {
+    let rate = crate::usb_meter::RATE;
+    let mut h = b"RIFF".to_vec();
+    h.extend((36 + bytes).to_le_bytes());
+    h.extend(b"WAVEfmt ");
+    h.extend(16u32.to_le_bytes());
+    h.extend([1, 0, 1, 0]);
+    h.extend(rate.to_le_bytes());
+    h.extend((rate * 2).to_le_bytes());
+    h.extend([2, 0, 16, 0]);
+    h.extend(b"data");
+    h.extend(bytes.to_le_bytes());
+    h
+}
+
+fn no_speech(trim: u8) -> String {
+    let tip = match trim {
+        0..=69 => "Versuch 70 %.",
+        70..=74 => "Versuch 75 %.",
+        _ => "Sprich näher ins Mikro.",
+    };
+    format!("Keine Sprache erkannt · Regler {trim} %\n{tip}")
+}
+
+fn with_retry(
+    pcm: &[u8],
+    trim: u8,
+    mut debug: Option<&mut serde_json::Value>,
+    mut transcribe: impl FnMut(&[u8]) -> Result<Option<String>, String>,
+) -> Result<String, String> {
+    let mut gain = 1.0_f64;
+    let mut boosted = Vec::new();
+    let mut ceiling = None;
+    for (pass, key) in ["hex_original", "hex_retry", "hex_retry_2", "hex_retry_3"]
+        .into_iter()
+        .enumerate()
+    {
+        if pass > 0 {
+            let samples = pcm
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b));
+            let limit = *ceiling.get_or_insert_with(|| {
+                let peak = samples.clone().map(i16::unsigned_abs).max().unwrap_or(0);
+                if peak == 0 {
+                    1.
+                } else {
+                    26028. / f64::from(peak)
+                } // -2 dBFS
+            });
+            let next = match pass {
+                1 => 10_f64.powf(9. / 20.).min(limit),
+                2 => 10_f64.powf(15. / 20.).min(limit),
+                _ => limit,
+            };
+            if next <= gain {
+                break;
+            }
+            gain = next;
+            boosted.clear();
+            boosted.reserve(pcm.len());
+            for sample in samples {
+                boosted.extend(((f64::from(sample) * gain).round() as i16).to_le_bytes());
+            }
+        }
+        let start = Instant::now();
+        let outcome = transcribe(if pass == 0 { pcm } else { &boosted });
+        if let Some(data) = debug.as_deref_mut() {
+            data[key] = serde_json::json!({
+                "gain_db": 20. * gain.log10(),
+                "elapsed_ms": start.elapsed().as_millis(),
+                "text": outcome.as_ref().ok().and_then(|v|v.as_deref()),
+                "error": match &outcome {
+                    Ok(None) => Some("Keine Sprache erkannt"),
+                    Err(e) => Some(e.as_str()),
+                    Ok(Some(_)) => None,
+                }
+            });
+        }
+        if let Some(text) = outcome? {
+            return Ok(text);
+        }
+    }
+    Err(no_speech(trim))
+}
+
+struct Bridge {
+    child: Child,
+    output: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Bridge {
+    fn start() -> Option<Self> {
+        let script = std::env::current_exe()
+            .ok()?
+            .parent()?
+            .parent()?
+            .join("Resources/hex/transcribe.mjs");
+        #[cfg(debug_assertions)]
+        let script = if script.is_file() {
+            script
+        } else {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("macos/hex/transcribe.mjs")
+        };
+        if !script.is_file() {
+            return None;
+        }
+        let mut child = Command::new("/opt/homebrew/bin/node")
+            .env_clear()
+            .current_dir("/")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let output = std::io::BufReader::new(child.stdout.take()?);
+        Some(Self { child, output })
+    }
+    fn run(&mut self, pcm: &[u8]) -> Option<String> {
+        use std::io::{BufRead, Write};
+        let input = self.child.stdin.as_mut()?;
+        input.write_all(&wav_header(pcm.len() as u32)).ok()?;
+        input.write_all(pcm).ok()?;
+        let mut line = String::new();
+        self.output.read_line(&mut line).ok()?;
+        let reply: serde_json::Value = serde_json::from_str(&line).ok()?;
+        Some(reply["transcript"].as_str()?.trim().to_owned())
+    }
+}
+
+fn direct(pcm: &[u8]) -> Option<String> {
+    static BRIDGE: std::sync::Mutex<Option<Bridge>> = std::sync::Mutex::new(None);
+    let mut slot = BRIDGE.lock().ok()?;
+    if slot.is_none() {
+        *slot = Bridge::start();
+    }
+    let reply = slot.as_mut()?.run(pcm);
+    if reply.is_none() {
+        *slot = None;
+    }
+    reply
+}
+
+fn dictate(
+    pcm: &[u8],
+    trim: u8,
+    mut debug: Option<&mut serde_json::Value>,
+) -> Result<String, String> {
+    let mut first = true;
+    let mut used_api = false;
+    let result = with_retry(pcm, trim, debug.as_deref_mut(), |samples| {
+        if std::mem::take(&mut first)
+            && let Some(text) = direct(samples)
+        {
+            used_api = true;
+            return Ok((!text.is_empty()).then_some(text));
+        }
+        usb_transcript(samples)
+    });
+    if let Some(data) = debug {
+        data["hex_original"]["transport"] = if used_api { "api-segment" } else { "cli" }.into();
+        if used_api {
+            data["hex_original"]["model"] = "cohere_transcribe_2/de".into();
+        }
+        for key in ["hex_retry", "hex_retry_2", "hex_retry_3"] {
+            if data.get(key).is_some() {
+                data[key]["transport"] = "cli".into();
+            }
+        }
+    }
+    result
+}
+
+fn usb_transcript(pcm: &[u8]) -> Result<Option<String>, String> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let path = std::env::temp_dir().join(format!(
+        "walkie-{}-{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|_| "Temporäre Datei nicht verfügbar")?;
+    let outcome = (|| {
+        file.write_all(&wav_header(pcm.len() as u32))
+            .and_then(|_| file.write_all(pcm))
+            .map_err(|_| "WAV-Schreibfehler")?;
+        drop(file);
+        let out = Command::new(HEX)
+            .arg("transcribe")
+            .arg(&path)
+            .output()
+            .map_err(|_| "Hex konnte nicht gestartet werden")?;
+        if out.status.code() == Some(4)
+            || (out.status.success() && out.stdout.iter().all(u8::is_ascii_whitespace))
+        {
+            return Ok(None);
+        }
+        if !out.status.success() {
+            return Err("Hex konnte die USB-Aufnahme nicht lesen".into());
+        }
+        result(out.status.code(), &out.stdout).map(Some)
+    })();
+    std::fs::remove_file(&path).map_err(|_| "Temporäre Aufnahme konnte nicht gelöscht werden")?;
+    outcome
+}
+
 pub struct Recording {
     child: Child,
     started: Instant,
@@ -85,6 +413,93 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_only_on_no_speech_and_log_both_passes() {
+        let mut data = serde_json::json!({});
+        let pcm = 1000i16.to_le_bytes();
+        let mut calls = 0;
+        let text = with_retry(&pcm, 53, Some(&mut data), |bytes| {
+            calls += 1;
+            if calls == 1 {
+                assert_eq!(bytes, pcm);
+                Ok(None)
+            } else {
+                assert_eq!(bytes, 2818i16.to_le_bytes());
+                Ok(Some("Hallo".into()))
+            }
+        })
+        .unwrap();
+        assert_eq!(text, "Hallo");
+        assert_eq!(data["hex_original"]["error"], "Keine Sprache erkannt");
+        assert_eq!(data["hex_retry"]["text"], "Hallo");
+        for outcome in [Ok(Some("Original".to_string())), Err("Fehler".to_string())] {
+            let mut once = Some(outcome);
+            let _ = with_retry(&pcm, 53, None, |_| once.take().unwrap());
+        }
+    }
+    #[test]
+    fn four_distinct_attempts_then_trim_hint() {
+        let mut peaks = vec![];
+        let err = with_retry(&1000i16.to_le_bytes(), 49, None, |b| {
+            peaks.push(i16::from_le_bytes(b.try_into().unwrap()));
+            Ok(None)
+        })
+        .unwrap_err();
+        assert_eq!(peaks, [1000, 2818, 5623, 26028]);
+        assert!(err.contains("49 %") && err.contains("70 %"));
+        assert!(no_speech(71).contains("75 %"));
+        assert!(no_speech(95).contains("näher"));
+    }
+    #[test]
+    fn gain_respects_negative_peaks_and_skips_duplicate_attempts() {
+        for (sample, expected) in [(-20000i16, 2), (i16::MIN, 1), (0, 1)] {
+            let mut count = 0;
+            assert!(
+                with_retry(&sample.to_le_bytes(), 53, None, |bytes| {
+                    count += 1;
+                    if count == 2 {
+                        assert_eq!(bytes, (-26028i16).to_le_bytes());
+                    }
+                    Ok(None)
+                })
+                .is_err()
+            );
+            assert_eq!(count, expected);
+        }
+    }
+    #[test]
+    fn debug_wav_is_private_and_bit_exact() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "walkie-fixture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data = serde_json::json!({"fixture":true});
+        let path = save(&dir, &[1, 2, 3, 4], Some(&data)).unwrap();
+        assert_eq!(&std::fs::read(&path).unwrap()[44..], &[1, 2, 3, 4]);
+        let json = path.with_extension("json");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&json).unwrap()).unwrap(),
+            data
+        );
+        for file in [path, json] {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn usb_header_is_original_rate_mono_pcm() {
+        let h = wav_header(256);
+        assert_eq!(h.len(), 44);
+        assert_eq!(&h[24..28], &56250u32.to_le_bytes());
+        assert_eq!(&h[40..], &256u32.to_le_bytes());
+        assert_eq!(&h[20..24], &[1, 0, 1, 0]);
+    }
     #[test]
     fn trims_printed_transcript() {
         assert_eq!(result(Some(0), b" Hallo\n").unwrap(), "Hallo");
