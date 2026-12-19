@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def definitions():
-    source = (ROOT / "examples/walkie_reader.py").read_text()
+    source = (ROOT / "src/monitor/walkie_reader.py").read_text()
     for section in source.strip().split("\n\n"):
         lines = [line for line in section.splitlines() if not line.lstrip().startswith("#")]
         yield "\n".join(" " * ((len(x) - len(x.lstrip())) // 4) + x.lstrip() for x in lines)

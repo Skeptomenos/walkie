@@ -5,6 +5,7 @@ const HEX: &str = "/opt/homebrew/bin/hex";
 
 #[derive(Default)]
 pub(crate) struct Take {
+    pub limit_reached: bool,
     pub trim: u8,
     pub pcm: Vec<u8>,
     pub metadata: Option<serde_json::Value>,
@@ -46,8 +47,18 @@ fn save(
     Ok(path)
 }
 
-pub fn process(mut take: Take, raw: bool) -> crate::ResultEvent {
-    use crate::ResultEvent;
+pub enum Output {
+    Raw(Result<std::path::PathBuf, String>, Option<&'static str>),
+    Transcript(Result<String, String>),
+}
+
+pub struct Completed {
+    pub output: Output,
+    pub limit_reached: bool,
+    pub debug_failed: bool,
+}
+
+pub fn process(mut take: Take, raw: bool) -> Completed {
     let start = Instant::now();
     let result = if raw {
         None
@@ -96,17 +107,17 @@ pub fn process(mut take: Take, raw: bool) -> crate::ResultEvent {
     } else {
         None
     };
-    if raw {
-        return ResultEvent::Raw(
-            saved.ok_or_else(|| "WAV konnte nicht gespeichert werden".into()),
-            take.rejected,
-        );
+    Completed {
+        limit_reached: take.limit_reached,
+        debug_failed: take.metadata.is_some() && saved.is_none(),
+        output: match result {
+            None => Output::Raw(
+                saved.ok_or_else(|| "WAV konnte nicht gespeichert werden".into()),
+                take.rejected,
+            ),
+            Some(text) => Output::Transcript(text),
+        },
     }
-    let result = result.unwrap();
-    if take.metadata.is_some() && saved.is_none() {
-        return ResultEvent::DebugFailed(result);
-    }
-    ResultEvent::UsbTranscript(result)
 }
 
 fn wav_header(bytes: u32) -> Vec<u8> {

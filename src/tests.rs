@@ -1,0 +1,480 @@
+use super::*;
+pub(super) fn usb_result(result: Result<String, String>) -> ResultEvent {
+    ResultEvent::Usb(audio::Completed {
+        output: audio::Output::Transcript(result),
+        limit_reached: false,
+        debug_failed: false,
+    })
+}
+
+#[derive(Clone)]
+pub struct Target {
+    pub title: String,
+}
+impl Target {
+    pub fn project_label(&self) -> String {
+        "Walkie".into()
+    }
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.title == other.title
+    }
+    pub fn preview() -> Self {
+        Self {
+            title: "Local preview only".into(),
+        }
+    }
+}
+#[test]
+fn refresh_preserves_selected_session_after_reordering() {
+    let mut s = State {
+        sessions: list().unwrap(),
+        ..Default::default()
+    };
+    s.down(&key("s"));
+    assert!(s.choosing);
+    s.down(&key("a"));
+    let mut reversed = list().unwrap();
+    reversed.reverse();
+    s.complete(ResultEvent::Sessions(Ok(reversed)));
+    assert!(!s.choosing);
+    assert_eq!(s.sessions[s.index].title, "Second");
+}
+#[test]
+fn lab_switches_without_starting_dictation() {
+    let mut s = State::default();
+    s.down(&key("l"));
+    assert!(s.lab());
+    s.down(&key(" "));
+    assert!(matches!(s.phase, Phase::Idle));
+    s.down(&key("m"));
+    assert!(s.monitor && !s.lab());
+    s.toggle_panel(true);
+    assert!(s.lab());
+    s.toggle_panel(true);
+    assert!(!s.monitor && !s.sensors.as_ref().unwrap().in_lab());
+}
+
+#[test]
+fn monitor_isolates_controls_and_preserves_drafts() {
+    let mut s = State::default();
+    s.down(&key("m"));
+    assert!(s.monitor);
+    s.down(&key(" "));
+    s.down(&key("d"));
+    assert!(matches!(s.phase, Phase::Idle));
+    s.toggle_monitor();
+    s.phase = Phase::Draft(Target::preview(), "draft".into());
+    s.toggle_monitor();
+    assert!(!s.monitor);
+    assert!(matches!(s.phase, Phase::Draft(..)));
+}
+
+#[test]
+fn interrupted_workers_restore_the_draft_and_release_busy_state() {
+    let poll = app().poll.unwrap();
+    let mut tx = rune::Tx::default();
+    for phase in [
+        Phase::Loading,
+        Phase::Transcribing(Target::preview()),
+        Phase::Sending(Target::preview(), "Keep me".into()),
+    ] {
+        let loading = matches!(phase, Phase::Loading);
+        let mut s = State {
+            previous_draft: matches!(phase, Phase::Transcribing(_)).then(|| "Keep me".into()),
+            phase,
+            pending: Some(mpsc::channel().1),
+            ..Default::default()
+        };
+        assert!(poll(&mut s, 0., &mut tx));
+        assert!(s.pending.is_none() && !s.message.is_empty());
+        if loading {
+            assert!(matches!(s.phase, Phase::Idle));
+        } else {
+            assert!(matches!(&s.phase,Phase::Draft(_,text) if text=="Keep me"));
+        }
+    }
+}
+#[test]
+fn debug_storage_error_does_not_hide_hex_failure() {
+    let mut s = State {
+        phase: Phase::Transcribing(Target::preview()),
+        ..Default::default()
+    };
+    s.complete(ResultEvent::Usb(audio::Completed {
+        output: audio::Output::Transcript(Err("Regler 49 %".into())),
+        limit_reached: true,
+        debug_failed: true,
+    }));
+    assert!(s.message.contains("60 s"));
+    assert!(s.message.contains("49 %") && s.message.contains("Debug"));
+}
+#[test]
+fn finished_dictation_requests_redraw_without_another_key() {
+    let (sender, receiver) = mpsc::channel();
+    let mut state = State {
+        phase: Phase::Transcribing(Target::preview()),
+        pending: Some(receiver),
+        ..Default::default()
+    };
+    let poll = app().poll.unwrap();
+    let mut tx = rune::Tx::default();
+    assert!(!poll(&mut state, 0., &mut tx));
+    sender
+        .send(ResultEvent::Transcript(Ok("Hallo".into())))
+        .unwrap();
+    assert!(poll(&mut state, 0.071, &mut tx));
+    assert!(matches!(state.phase, Phase::Draft(_, ref text) if text == "Hallo"));
+    assert!(!poll(&mut state, 0.072, &mut tx));
+}
+
+#[test]
+fn keys_explain_unavailable_actions() {
+    let mut s = State::default();
+    s.down(&key("s"));
+    assert!(s.message.contains("Keine Session"));
+    s.down(&key("a"));
+    assert!(matches!(s.phase, Phase::Loading));
+    s.down(&key("d"));
+    assert!(s.message.contains("warten"));
+    finish(&mut s);
+    s.held.clear();
+    s.down(&key("d"));
+    assert!(s.message.contains("Diktat"));
+}
+#[test]
+fn preview_without_sessions_never_sends() {
+    let mut s = State::default();
+    s.down(&key(" "));
+    s.release();
+    finish(&mut s);
+    s.down(&key("d"));
+    assert!(matches!(s.phase, Phase::Draft(..)));
+    assert!(s.message.contains("Kein Versand"));
+    s.down(&key("a"));
+    assert!(s.message.contains("gesperrt"));
+    assert!(s.pending.is_none());
+}
+pub fn list() -> Result<Vec<Target>, String> {
+    Ok(["First", "Second"]
+        .map(|title| Target {
+            title: title.into(),
+        })
+        .into())
+}
+pub fn send(_: &Target, _: &str) -> Result<(), String> {
+    Err("Simulated failure".into())
+}
+pub struct Recording;
+impl Recording {
+    pub fn start() -> Result<Self, String> {
+        Ok(Self)
+    }
+    pub fn finish(self) -> Result<String, String> {
+        Ok("Draft".into())
+    }
+}
+#[test]
+fn keyboard_mirrors_side_buttons_without_changing_leds() {
+    let live = monitor::Twin {
+        fx: 2,
+        sample: 3,
+        ..Default::default()
+    };
+    let mut s = State::default();
+    for (i, k) in ["a", "s", "d"].iter().enumerate() {
+        s.held.push(key(k).key.clone());
+        let mut expected = live;
+        expected.buttons[i] = true;
+        assert_eq!(s.twin(live), expected);
+        s.held.clear();
+        assert_eq!(s.twin(live), live);
+    }
+}
+
+fn key(k: &str) -> KeyEvent {
+    KeyEvent {
+        key: Key::Text(k.into()),
+        mods: Default::default(),
+    }
+}
+fn finish(s: &mut State) {
+    let event = s
+        .pending
+        .take()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    s.complete(event);
+}
+#[test]
+fn usb_continuation_keeps_text_on_error_pause_and_failed_delivery() {
+    let sessions = list().unwrap();
+    let mut s = State {
+        phase: Phase::Transcribing(sessions[0].clone()),
+        previous_draft: Some("Eins.".into()),
+        sessions,
+        index: 1,
+        ..Default::default()
+    };
+    s.complete(usb_result(Ok(" Zwei. ".into())));
+    assert!(matches!(&s.phase,Phase::Draft(t,b) if t.title=="First" && b=="Eins. Zwei."));
+    for result in [Ok(" ".into()), Err("Hex".into())] {
+        s.previous_draft = Some("Eins. Zwei.".into());
+        s.phase = Phase::Transcribing(s.sessions[0].clone());
+        s.complete(usb_result(result));
+        assert!(matches!(&s.phase,Phase::Draft(t,b) if t.title=="First" && b=="Eins. Zwei."));
+    }
+    s.down(&key("d"));
+    finish(&mut s);
+    assert!(matches!(&s.phase,Phase::Draft(t,b) if t.title=="First" && b=="Eins. Zwei."));
+}
+#[test]
+fn modes_are_opt_in_and_raw_cannot_mix_with_text() {
+    let mut s = State::default();
+    assert!(!s.raw && !s.debug);
+    s.down(&key("r"));
+    s.down(&key("b"));
+    assert!(s.raw && s.debug);
+    s.phase = Phase::Transcribing(Target::preview());
+    s.finish_usb(audio::Output::Raw(Ok("/fixture/example.wav".into()), None));
+    s.toggle_mode(true);
+    assert!(s.raw && s.attachment.is_some());
+    assert!(!s.sync_grip());
+    s.disconnect();
+    assert!(!s.debug);
+}
+#[test]
+fn grip_alone_starts_and_appends_at_selected_target() {
+    let mut s = State {
+        sessions: list().unwrap(),
+        ..Default::default()
+    };
+    for expected in ["USB Test", "USB Test USB Test"] {
+        let (tx, events) = mpsc::channel();
+        s.standby = Some(UsbSession {
+            events,
+            cancel: Default::default(),
+            ready: false,
+            active: false,
+        });
+        tx.send(monitor::Capture::Ready).unwrap();
+        assert!(s.sync_grip());
+        if matches!(s.phase, Phase::Idle) {
+            s.down(&key("s"));
+        }
+        tx.send(monitor::Capture::Started).unwrap();
+        assert!(s.sync_grip());
+        tx.send(monitor::Capture::Finished(Ok(audio::Take {
+            pcm: vec![1, 2],
+            ..Default::default()
+        })))
+        .unwrap();
+        assert!(s.poll_usb());
+        finish(&mut s);
+        assert!(matches!(&s.phase,Phase::Draft(t,b) if t.title=="Second" && b==expected));
+    }
+}
+#[test]
+fn usb_grip_freezes_target_and_stops_at_draft() {
+    let (tx, events) = mpsc::channel();
+    let sessions = list().unwrap();
+    let mut s = State {
+        phase: Phase::Usb(
+            sessions[0].clone(),
+            UsbSession {
+                events,
+                cancel: Default::default(),
+                ready: false,
+                active: false,
+            },
+        ),
+        sessions,
+        ..Default::default()
+    };
+    tx.send(monitor::Capture::Ready).unwrap();
+    tx.send(monitor::Capture::Started).unwrap();
+    assert!(s.poll_usb());
+    s.down(&key("s"));
+    s.down(&key("d"));
+    assert!(matches!(&s.phase,Phase::Usb(_,u) if u.active));
+    tx.send(monitor::Capture::Finished(Ok(audio::Take {
+        pcm: vec![1, 2],
+        ..Default::default()
+    })))
+    .unwrap();
+    assert!(s.poll_usb());
+    finish(&mut s);
+    assert!(matches!(&s.phase,Phase::Draft(t,b) if t.title=="First" && b=="USB Test"));
+}
+#[test]
+fn hiding_window_cancels_usb_capture() {
+    let (tx, events) = mpsc::channel();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut s = State {
+        phase: Phase::Usb(
+            Target::preview(),
+            UsbSession {
+                events,
+                cancel: cancel.clone(),
+                ready: true,
+                active: true,
+            },
+        ),
+        ..Default::default()
+    };
+    s.disconnect();
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(
+        tx.send(monitor::Capture::Finished(Ok(audio::Take::default())))
+            .is_err()
+    );
+    assert!(matches!(s.phase, Phase::Idle));
+}
+#[test]
+fn hold_freezes_session_and_send_requires_a_fresh_press() {
+    let mut s = State {
+        sessions: list().unwrap(),
+        ..Default::default()
+    };
+    s.down(&key("s"));
+    s.held.clear();
+    s.down(&key(" "));
+    s.down(&key("s"));
+    s.down(&key("a"));
+    assert_eq!(s.index, 1);
+    s.release();
+    s.down(&key("d"));
+    finish(&mut s);
+    s.down(&key("d"));
+    assert!(matches!(&s.phase, Phase::Draft(t,b) if t.title == "Second" && b == "Draft"));
+    assert!(s.pending.is_none());
+    s.held.clear();
+    s.down(&key("d"));
+    assert!(matches!(s.phase, Phase::Sending(..)));
+    finish(&mut s);
+    assert!(matches!(&s.phase, Phase::Draft(t,b) if t.title == "Second" && b == "Draft"));
+    s.down(&KeyEvent {
+        key: Key::Escape,
+        mods: Default::default(),
+    });
+    assert!(matches!(s.phase, Phase::Idle));
+}
+
+#[test]
+fn remove_and_replace_both_covers() {
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        view,
+        (420., 476.),
+        rune::Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for (x, y, expected) in [
+        (210., 180., [true, false]),
+        (210., 245., [true, true]),
+        (102., 180., [false, true]),
+        (318., 245., [false, false]),
+    ] {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..45 {
+            rt.frame(0.016);
+        }
+        assert_eq!(rt.state.covers_off, expected);
+    }
+}
+
+#[test]
+fn mouse_holds_cap_and_matching_mic_button_until_release() {
+    for (i, x) in [80., 210., 340.].into_iter().enumerate() {
+        let mut rt = rune::Runtime::new(
+            State::default(),
+            view,
+            (420., 476.),
+            rune::Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.);
+        rt.pointer_down(x, 410.);
+        rt.frame(0.016);
+        assert!(rt.state.pressed(["a", "s", "d"][i]));
+        assert!(rt.state.twin(Default::default()).buttons[i]);
+        rt.pointer_up(x, 410.);
+        rt.frame(0.016);
+        assert_eq!(rt.state.twin(Default::default()).buttons, [false; 3]);
+    }
+}
+
+#[test]
+fn picker_closes_before_recording_and_cannot_retarget_draft() {
+    let mut rt = rune::Runtime::new(
+        State {
+            sessions: list().unwrap(),
+            ..Default::default()
+        },
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    rt.key(key("s"));
+    rt.key_up(key("s"));
+    rt.frame(0.016);
+    assert!(rt.state.choosing);
+    rt.key(key(" "));
+    rt.frame(0.016);
+    assert!(!rt.state.choosing);
+    rt.key_up(key(" "));
+    rt.frame(0.016);
+    finish(&mut rt.state);
+    rt.key(key("s"));
+    rt.frame(0.016);
+    assert!(!rt.state.choosing);
+    assert!(matches!(&rt.state.phase,Phase::Draft(t,_) if t.title=="Second"));
+}
+
+#[test]
+fn rune_space_release_starts_transcription() {
+    let state = State {
+        sessions: list().unwrap(),
+        ..Default::default()
+    };
+    let mut rt = rune::Runtime::new(
+        state,
+        view,
+        (420., 320.),
+        rune::Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    rt.key(key(" "));
+    rt.frame(0.016);
+    assert!(matches!(rt.state.phase, Phase::Recording(..)));
+    rt.key_up(key(" "));
+    rt.frame(0.016);
+    assert!(matches!(rt.state.phase, Phase::Transcribing(..)));
+    finish(&mut rt.state);
+    assert!(matches!(rt.state.phase, Phase::Draft(..)));
+}
+
+#[test]
+fn empty_transcript_cannot_be_sent() {
+    let mut s = State {
+        phase: Phase::Transcribing(list().unwrap().remove(0)),
+        ..Default::default()
+    };
+    s.complete(ResultEvent::Transcript(Ok("  ".into())));
+    s.down(&key("d"));
+    assert!(matches!(s.phase, Phase::Idle));
+    assert!(s.pending.is_none());
+}

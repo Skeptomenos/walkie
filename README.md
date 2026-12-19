@@ -92,10 +92,12 @@ The two connections serve different purposes. We still need to verify the adapte
 ## Development
 
 ```sh
-cargo fmt --check
-cargo build --locked
-cargo test --locked
-cargo clippy --locked --all-targets
+bash macos/check.sh
+```
+
+Packaging runs these checks automatically. The tests use fixtures. For a live check, squeeze the grip, dictate, release, and confirm a second take appends to the same draft. At 60 seconds Walkie ends the take and processes the captured audio. Release and squeeze again to continue. Audio after the cutoff is not captured.
+
+```sh
 bash macos/package.sh
 ```
 

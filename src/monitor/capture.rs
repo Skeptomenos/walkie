@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const READER: &str = include_str!("../../examples/walkie_reader.py");
+const READER: &str = include_str!("walkie_reader.py");
 const LIMIT: u32 = 26367;
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -101,6 +101,36 @@ impl Console<'_> {
     }
 }
 
+fn rejection(meter: &Meter) -> Option<&'static str> {
+    if meter.sequence_errors != 0 || meter.timing_errors != 0 {
+        Some("USB-Aussetzer · bitte wiederholen")
+    } else if meter.seconds() < 0.25 || meter.peak <= 10 || meter.rms_db().is_none() {
+        Some("Zu kurz oder stumm · Regler prüfen")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn complete_minute_survives_but_gaps_still_fail() {
+    let mut meter = Meter::default();
+    let mut packet = [0; PACKET];
+    packet[..4].copy_from_slice(b"WL01");
+    packet[20] = 128;
+    for seq in 0..LIMIT {
+        packet[4..8].copy_from_slice(&seq.to_le_bytes());
+        for i in 0..4 {
+            let pos = 16 + i * 68;
+            let micros = (4 * seq + i as u32) * 5120 / 9;
+            packet[pos..pos + 4].copy_from_slice(&micros.to_le_bytes());
+        }
+        meter.push(&packet).unwrap();
+    }
+    assert_eq!(rejection(&meter), None);
+    meter.timing_errors = 1;
+    assert!(rejection(&meter).unwrap().contains("USB-Aussetzer"));
+}
+
 fn record(port: &mut Port, cancel: &AtomicBool, debug: bool) -> Result<crate::audio::Take> {
     let mut trace = debug.then(|| Vec::with_capacity(2640));
     let started = std::time::SystemTime::now();
@@ -125,15 +155,7 @@ fn record(port: &mut Port, cancel: &AtomicBool, debug: bool) -> Result<crate::au
             if cancel.load(Ordering::Relaxed) {
                 return Err("Abgebrochen");
             }
-            let rejected = if meter.packets == LIMIT {
-                Some("60 s erreicht · bitte kürzer diktieren")
-            } else if meter.sequence_errors != 0 || meter.timing_errors != 0 {
-                Some("USB-Aussetzer · bitte wiederholen")
-            } else if meter.seconds() < 0.25 || meter.peak <= 10 || meter.rms_db().is_none() {
-                Some("Zu kurz oder stumm · Regler prüfen")
-            } else {
-                None
-            };
+            let rejected = rejection(&meter);
             let metadata=trace.map(|samples|serde_json::json!({
                 "started_unix_ms":started.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
                 "device":"EP-2350","firmware":"1.1.2","reader":"WL01","rate_hz":crate::usb_meter::RATE,
@@ -142,9 +164,10 @@ fn record(port: &mut Port, cancel: &AtomicBool, debug: bool) -> Result<crate::au
                 "packets":meter.packets,"sequence_errors":meter.sequence_errors,
                 "timing_errors":meter.timing_errors,"estimated_missing_blocks":meter.missing_blocks,
                 "trace_columns":["sample_offset","trim_adc","grip_0_255","keys_mask","fx_at_setup_plus_one","sample_at_setup"],
-                "trace":samples,"trim_endpoints":[11,4089],"rejected":rejected
+                "trace":samples,"trim_endpoints":[11,4089],"rejected":rejected,"limit_reached":meter.packets==LIMIT
             }));
             return Ok(crate::audio::Take {
+                limit_reached: meter.packets == LIMIT,
                 trim: super::trim_percent(meter.trim),
                 pcm,
                 metadata,

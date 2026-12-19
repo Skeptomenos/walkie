@@ -1,4 +1,5 @@
-# EP-2350 1.1.2 only. Load the definitions into a temporary namespace in RAM.
+# EP-2350 1.1.2 only. Shared by Walkie and the offline lab harness.
+# Load the definitions into a temporary namespace in RAM.
 # RP2350 DMA register aliases: pico-sdk hardware_regs/include/hardware/regs/dma.h.
 # Output ring geometry and sample rate: FX-USB docs/how-it-works.md.
 import micropython, rp2, uctypes, struct, time, sys
