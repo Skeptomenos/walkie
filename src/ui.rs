@@ -378,6 +378,41 @@ fn waveform(s: &State, orange: Color) -> El {
         )
 }
 
+fn lab_controls(lab: &crate::Lab) -> El {
+    let mut keys = row().w_full().gap(10.);
+    for (key, name, caption) in [
+        (
+            "p",
+            if lab.enabled { "RAM an" } else { "RAM aus" },
+            "P · Puffer",
+        ),
+        ("v", "A / B", "V · Vergleich"),
+        ("w", "WAV", "W · Sichern"),
+    ] {
+        let enabled = key == "p" || lab.clip.is_some() && lab.pending.is_none();
+        let active = key == "p" && lab.enabled;
+        let ink = rgb(0x191a18);
+        keys = keys.child(
+            col()
+                .grow(1.)
+                .items_center()
+                .gap(8.)
+                .role("button")
+                .label(caption)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut State| s.lab_action(key))
+                .child(key_surface(
+                    if active { rgb(0xff6020) } else { rgb(0xfaf9f5) },
+                    if active { rgb(0xb54112) } else { rgb(0xa6a59f) },
+                    false,
+                    label(name, 14., 650., ink.alpha(if enabled { 1. } else { 0.4 })),
+                ))
+                .child(label(caption, 12., 550., ink)),
+        );
+    }
+    keys
+}
+
 pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
     let ink = rgb(0x181916);
     let muted = rgb(0xc3c6bc);
@@ -554,7 +589,12 @@ pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
                         .hit()
                         .window_drag()
                         .cursor(rune::Cursor::Grab)
-                        .child(label("walkie", 27., 700., ink)),
+                        .child(label("walkie", 27., 700., ink))
+                        .child(if s.lab_audio.enabled {
+                            label(" RAM", 10., 650., rgb(0x983606))
+                        } else {
+                            col()
+                        }),
                 )
                 .child(
                     col()
@@ -637,7 +677,42 @@ pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
         )
         .child(
             if let Some(panel) = s.sensors.as_ref().filter(|_| s.monitor) {
-                panel.display()
+                if s.lab() && !s.lab_audio.report.is_empty() {
+                    col()
+                        .w_full()
+                        .grow(1.)
+                        .min_h(0.)
+                        .padding(16.)
+                        .gap(10.)
+                        .fill(rgb(0x242522))
+                        .child(label(
+                            &s.lab_audio
+                                .clip
+                                .as_ref()
+                                .map(|c| c.describe())
+                                .unwrap_or_default(),
+                            13.,
+                            550.,
+                            orange,
+                        ))
+                        .child(
+                            col()
+                                .grow(1.)
+                                .min_h(0.)
+                                .w_full()
+                                .scroll(ScrollSpec {
+                                    stick_bottom: false,
+                                })
+                                .child(
+                                    label(&s.lab_audio.report, 15., 400., Color::WHITE)
+                                        .w_full()
+                                        .wrap(),
+                                ),
+                        )
+                        .child(label("Esc · Messung     L · Diktat", 12., 500., muted))
+                } else {
+                    panel.display()
+                }
             } else {
                 col()
                     .key("display")
@@ -698,7 +773,11 @@ pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
         )
         .child(
             if let Some(panel) = s.sensors.as_ref().filter(|_| s.monitor) {
-                panel.buttons()
+                if s.lab() {
+                    lab_controls(&s.lab_audio)
+                } else {
+                    panel.buttons()
+                }
             } else {
                 row()
                     .w_full()

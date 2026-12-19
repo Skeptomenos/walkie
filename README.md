@@ -70,6 +70,10 @@ The experimental reader runs in RAM on firmware 1.1.2 and temporarily changes au
 
 ### USB audio lab
 
+Development build: press **L**, then **P** to opt into a one-take RAM buffer. Press **L** again to return to grip dictation. After recording, reopen the lab even with a draft present. **V** compares the original with an adaptively boosted copy (up to +12 dB) through the local Hex segment API. The comparison never replaces the draft. **W** explicitly exports the original WAV and basic JSON metadata to `~/Library/Application Support/Walkie/Debug`. The normal DBG and RAW file settings are independent.
+
+The buffer starts off. A completed USB take replaces the previous one; RAW clears it. Press **P** again or hide/close the window to clear the buffer and report. An in-progress comparison or requested export may finish. Existing files remain on disk.
+
 USB dictation makes at most four Hex attempts: original, +9 dB, +15 dB, then peak normalization to −2 dBFS. Each retry starts from the original PCM and respects the same peak ceiling. Walkie skips duplicate gains and stops on text or operational errors. If speech remains undetected, it shows the last measured dial position and suggests a setting or a closer speaking distance. Debug JSON records each attempt. Saved WAVs and RAW mode remain unchanged.
 
 **DBG (B)** keeps completed USB takes as WAV and JSON in `~/Library/Application Support/Walkie/Debug`. The JSON includes sensor history, packet and level statistics, rejection reasons and, when available, the local Hex result and model. Cancelled or interrupted streams are excluded. Debug defaults off and resets when the window closes.

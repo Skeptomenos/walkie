@@ -50,7 +50,38 @@ enum ResultEvent {
 }
 
 #[derive(Default)]
+struct Lab {
+    enabled: bool,
+    clip: Option<audio::lab::Clip>,
+    report: String,
+    pending: Option<Receiver<String>>,
+}
+
+impl Lab {
+    fn remember(&mut self, take: &audio::Take) {
+        if self.enabled {
+            self.report.clear();
+            self.pending = None;
+            self.clip = Some(audio::lab::Clip::from_take(take));
+        }
+    }
+    fn poll(&mut self) -> bool {
+        let Some(rx) = &self.pending else {
+            return false;
+        };
+        self.report = match rx.try_recv() {
+            Ok(report) => report,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(_) => "Labor unterbrochen".into(),
+        };
+        self.pending = None;
+        true
+    }
+}
+
+#[derive(Default)]
 struct State {
+    lab_audio: Lab,
     envelope: std::collections::VecDeque<u16>,
     capture_twin: Option<monitor::Twin>,
     debug: bool,
@@ -75,6 +106,48 @@ struct State {
 }
 
 impl State {
+    fn lab_action(&mut self, key: &str) {
+        if !self.lab() {
+            return;
+        }
+        let lab = &mut self.lab_audio;
+        if key == "p" {
+            *lab = Lab {
+                enabled: !lab.enabled,
+                ..Default::default()
+            };
+            return;
+        }
+        if lab.pending.is_some() {
+            return;
+        }
+        if key == "esc" {
+            lab.report.clear();
+            return;
+        }
+        let Some(clip) = lab.clip.clone() else { return };
+        let export = key == "w";
+        let (tx, rx) = mpsc::channel();
+        lab.pending = Some(rx);
+        lab.report = if export {
+            "Sichere WAV …"
+        } else {
+            "Vergleiche Original und Kopie …"
+        }
+        .into();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let report = if export {
+                clip.export()
+            } else {
+                clip.compare()
+            };
+            let _ = tx.send(report);
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
     fn toggle_mode(&mut self, raw: bool) {
         if self.monitor
             || !(matches!(self.phase, Phase::Idle)
@@ -188,6 +261,13 @@ impl State {
                     self.capture_twin = Some(twin);
                 }
                 Ok(monitor::Capture::Finished(Ok(take))) => {
+                    if self.raw {
+                        self.lab_audio.clip = None;
+                        self.lab_audio.pending = None;
+                        self.lab_audio.report.clear();
+                    } else {
+                        self.lab_audio.remember(&take);
+                    }
                     self.phase = Phase::Transcribing(target.clone());
                     #[cfg(not(test))]
                     {
@@ -242,6 +322,7 @@ impl State {
         }
     }
     fn disconnect(&mut self) {
+        self.lab_audio = Lab::default();
         self.debug = false;
         self.standby = None;
         self.usb_blocked = false;
@@ -256,7 +337,11 @@ impl State {
         self.monitor && self.sensors.as_ref().is_some_and(monitor::Panel::in_lab)
     }
     fn toggle_panel(&mut self, lab: bool) {
-        if self.monitor || matches!(self.phase, Phase::Idle | Phase::Loading) {
+        if self.monitor
+            || matches!(self.phase, Phase::Idle | Phase::Loading)
+            || lab && matches!(self.phase, Phase::Draft(..))
+        {
+            self.standby = None;
             self.connect();
             self.monitor = !self.monitor || self.lab() != lab;
             if let Some(p) = &mut self.sensors {
@@ -437,6 +522,7 @@ impl State {
             return false;
         }
         let key = match &event.key {
+            Key::Text(s) if self.lab() && matches!(s.as_str(), "p" | "v" | "w") => s.as_str(),
             Key::Text(s) if matches!(s.as_str(), " " | "a" | "s" | "d" | "m" | "l" | "b" | "r") => {
                 s.as_str()
             }
@@ -447,6 +533,15 @@ impl State {
             return true;
         }
         self.held.push(event.key.clone());
+        if self.lab()
+            && (matches!(key, "p" | "v" | "w")
+                || key == "esc"
+                    && !self.lab_audio.report.is_empty()
+                    && self.lab_audio.pending.is_none())
+        {
+            self.lab_action(key);
+            return true;
+        }
         if matches!(key, "b" | "r") {
             self.toggle_mode(key == "r");
             return true;
@@ -557,7 +652,8 @@ fn app() -> AppSpec<State> {
             background::poll(s);
             let usb_change = s.poll_usb();
             let sensors = s.sensors.as_mut().is_some_and(|p| p.poll(s.monitor));
-            let sensor_change = s.sync_grip() || sensors || usb_change;
+            let lab_change = s.lab_audio.poll();
+            let sensor_change = s.sync_grip() || sensors || usb_change || lab_change;
             if sensor_change {
                 tx.instant();
             }

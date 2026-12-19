@@ -25,6 +25,64 @@ impl Target {
     }
 }
 #[test]
+fn ram_is_opt_in_replaces_one_take_and_clears_on_hide() {
+    let mut s = State::default();
+    let mut take = audio::Take {
+        pcm: vec![0; 128],
+        trim: 55,
+        ..Default::default()
+    };
+    s.lab_audio.remember(&take);
+    assert!(s.lab_audio.clip.is_none());
+    s.phase = Phase::Draft(Target::preview(), "Original".into());
+    s.toggle_panel(true);
+    s.lab_action("p");
+    s.lab_audio.remember(&take);
+    assert!(
+        s.lab_audio
+            .clip
+            .as_ref()
+            .unwrap()
+            .describe()
+            .contains("55 %")
+    );
+    take.trim = 60;
+    s.lab_audio.report = "old".into();
+    s.lab_audio.remember(&take);
+    assert!(
+        s.lab_audio
+            .clip
+            .as_ref()
+            .unwrap()
+            .describe()
+            .contains("60 %")
+    );
+    assert!(s.lab_audio.report.is_empty());
+    s.lab_action("p");
+    assert!(!s.lab_audio.enabled && s.lab_audio.clip.is_none());
+    s.lab_action("p");
+    s.lab_audio.remember(&take);
+    s.disconnect();
+    assert!(!s.lab_audio.enabled && s.lab_audio.clip.is_none());
+    assert!(matches!(s.phase,Phase::Draft(_,ref text) if text=="Original"));
+}
+#[test]
+fn closing_lab_drops_late_reports_without_replacing_draft() {
+    let mut s = State {
+        phase: Phase::Draft(Target::preview(), "Original".into()),
+        ..Default::default()
+    };
+    s.toggle_panel(true);
+    s.lab_action("p");
+    let (tx, rx) = mpsc::channel();
+    s.lab_audio.pending = Some(rx);
+    s.lab_action("p");
+    assert!(tx.send("late".into()).is_err());
+    assert!(!s.lab_audio.poll());
+    s.toggle_panel(true);
+    assert!(matches!(s.phase,Phase::Draft(_,ref text) if text=="Original"));
+}
+#[test]
 fn waveform_tracks_only_the_current_take() {
     let (tx, events) = mpsc::channel();
     let mut s = State {

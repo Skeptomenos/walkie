@@ -2,6 +2,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const HEX: &str = "/opt/homebrew/bin/hex";
+pub mod lab;
 
 #[derive(Default)]
 pub(crate) struct Take {
