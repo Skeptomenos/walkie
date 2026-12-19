@@ -25,6 +25,37 @@ impl Target {
     }
 }
 #[test]
+fn waveform_tracks_only_the_current_take() {
+    let (tx, events) = mpsc::channel();
+    let mut s = State {
+        standby: Some(UsbSession {
+            events,
+            cancel: Default::default(),
+            ready: true,
+            active: false,
+        }),
+        ..Default::default()
+    };
+    s.envelope.push_back(999);
+    tx.send(monitor::Capture::Started).unwrap();
+    assert!(s.poll_standby());
+    assert!(s.envelope.is_empty());
+    let live = monitor::Twin {
+        grip: 0.75,
+        trim: Some(55),
+        ..Default::default()
+    };
+    for level in 1..=60 {
+        tx.send(monitor::Capture::Level(level, live)).unwrap();
+    }
+    assert!(s.poll_usb());
+    assert_eq!(s.envelope.len(), 52);
+    assert_eq!(s.envelope.front(), Some(&9));
+    assert_eq!(s.twin(Default::default()).trim, Some(55));
+    s.stop_usb();
+    assert_eq!(s.twin(Default::default()).trim, None);
+}
+#[test]
 fn unplug_during_continuation_preserves_target_and_draft() {
     for explicit in [false, true] {
         let (tx, events) = mpsc::channel();

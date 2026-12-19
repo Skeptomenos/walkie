@@ -51,6 +51,8 @@ enum ResultEvent {
 
 #[derive(Default)]
 struct State {
+    envelope: std::collections::VecDeque<u16>,
+    capture_twin: Option<monitor::Twin>,
     debug: bool,
     raw: bool,
     attachment: Option<std::path::PathBuf>,
@@ -141,6 +143,8 @@ impl State {
         match session.events.try_recv() {
             Ok(monitor::Capture::Ready) => session.ready = true,
             Ok(monitor::Capture::Started) => {
+                self.envelope.clear();
+                self.capture_twin = None;
                 session.active = true;
                 let target = if let Phase::Draft(target, body) = std::mem::take(&mut self.phase) {
                     self.previous_draft = Some(body);
@@ -176,6 +180,13 @@ impl State {
             match session.events.try_recv() {
                 Ok(monitor::Capture::Ready) => session.ready = true,
                 Ok(monitor::Capture::Started) => session.active = true,
+                Ok(monitor::Capture::Level(peak, twin)) => {
+                    if self.envelope.len() == 52 {
+                        self.envelope.pop_front();
+                    }
+                    self.envelope.push_back(peak);
+                    self.capture_twin = Some(twin);
+                }
                 Ok(monitor::Capture::Finished(Ok(take))) => {
                     self.phase = Phase::Transcribing(target.clone());
                     #[cfg(not(test))]
@@ -212,6 +223,11 @@ impl State {
     }
 
     fn twin(&self, mut live: monitor::Twin) -> monitor::Twin {
+        if matches!(self.phase, Phase::Usb(..))
+            && let Some(sample) = self.capture_twin
+        {
+            live = sample;
+        }
         for (button, key) in live.buttons.iter_mut().zip(["a", "s", "d"]) {
             *button |= self.pressed(key);
         }

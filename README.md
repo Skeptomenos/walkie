@@ -60,6 +60,8 @@ Recording and sending are disabled in this view. The hardware’s own effects an
 
 ### USB grip dictation (experimental)
 
+In the development build, the orange bars below the microphone show the last 1.8 seconds of USB peak levels while recording. The number shows the highest peak over roughly 200 ms. White bars and **CLIP** indicate overload. The same strip stays visible while you append to a draft.
+
 With the main window open, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully before 60 seconds. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. The sensor and audio panels and hidden window disable grip dictation. Space still uses Hex's regular input.
 
 The first USB attempt streams a WAV in memory to the running Hex desktop API with segment timestamps, Cohere Transcribe 2 and German. Enable **Timestamps in API transcripts** in Hex Labs. This requires `/opt/homebrew/bin/node` (20.3+), the installed model and the Hex SDK. For local debug builds run `npm ci --prefix macos/hex --ignore-scripts`; packaging installs the pinned SDK into the app using npm. The helper starts on demand and is reused. If unavailable, Walkie uses the Hex CLI and its selected model. Gain retries also use the CLI. Each CLI attempt removes its private temporary WAV when Hex returns.

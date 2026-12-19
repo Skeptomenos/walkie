@@ -330,6 +330,54 @@ fn keycap(s: &State, key: &'static str, name: &'static str, face: Color, edge: C
         .child(label(&key.to_uppercase(), 12., 600., ink))
 }
 
+fn waveform(s: &State, orange: Color) -> El {
+    let mut bars = row().items_center().gap(1.).grow(1.).h(24.);
+    let peaks = std::iter::repeat_n(0, 52 - s.envelope.len()).chain(s.envelope.iter().copied());
+    for peak in peaks {
+        let db = 20. * (f32::from(peak.max(1)) / 32768.).log10();
+        let height = 1. + 23. * ((db + 66.) / 66.).clamp(0., 1.);
+        let color = match peak {
+            32767.. => Color::WHITE,
+            0..=16 => rgb(0x646660),
+            _ => orange,
+        };
+        bars = bars.child(
+            col()
+                .w(1.)
+                .grow(1.)
+                .h(height.round())
+                .radius(1.)
+                .fill(color),
+        );
+    }
+    let recent = s.envelope.iter().rev().take(6).copied().max().unwrap_or(0);
+    let level = match recent {
+        0 => "−∞ dBFS".into(),
+        32767.. => "CLIP".into(),
+        _ => format!("{:.0} dBFS", 20. * (f32::from(recent) / 32768.).log10()),
+    };
+    row()
+        .w_full()
+        .h(24.)
+        .items_center()
+        .gap(10.)
+        .label("USB-Pegel · Griff loslassen · Esc bricht ab")
+        .child(bars)
+        .child(
+            label(
+                &level,
+                12.,
+                550.,
+                if recent >= 32767 {
+                    Color::WHITE
+                } else {
+                    orange
+                },
+            )
+            .w(66.),
+        )
+}
+
 pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
     let ink = rgb(0x181916);
     let muted = rgb(0xc3c6bc);
@@ -373,7 +421,9 @@ pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
         )
     };
     let mut footer = row().w_full().h(24.).center().gap(7.);
-    if matches!(s.phase, Phase::Draft(..)) {
+    if matches!(&s.phase,Phase::Usb(_,u) if u.active) {
+        footer = waveform(s, orange);
+    } else if matches!(s.phase, Phase::Draft(..)) {
         footer = footer
             .child(label(
                 if s.standby.as_ref().is_some_and(|u| u.ready) {

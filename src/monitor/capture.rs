@@ -17,6 +17,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 pub(crate) enum Capture {
     Ready,
     Started,
+    Level(u16, super::Twin),
     Finished(Result<crate::audio::Take>),
 }
 pub(super) struct Request {
@@ -131,7 +132,9 @@ fn complete_minute_survives_but_gaps_still_fail() {
     assert!(rejection(&meter).unwrap().contains("USB-Aussetzer"));
 }
 
-fn record(port: &mut Port, cancel: &AtomicBool, debug: bool) -> Result<crate::audio::Take> {
+fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::audio::Take> {
+    let cancel = &job.cancel;
+    let debug = job.debug;
     let mut trace = debug.then(|| Vec::with_capacity(2640));
     let started = std::time::SystemTime::now();
     let mut link = Console(BufReader::new(&mut port.0));
@@ -180,6 +183,20 @@ fn record(port: &mut Port, cancel: &AtomicBool, debug: bool) -> Result<crate::au
         }
         link.take(&mut packet[4..])?;
         meter.push(&packet).map_err(|_| "Ungültiges Audiopaket")?;
+        // 15 packets at 128 samples each: one envelope point every 34 ms.
+        if meter.packets.is_multiple_of(15) && !cancel.load(Ordering::Relaxed) {
+            let twin = super::Twin {
+                trim: Some(super::trim_percent(meter.trim)),
+                grip: f32::from(packet[10]) / 255.,
+                buttons: [4, 2, 1].map(|mask| packet[11] & mask != 0),
+                fx: packet[12],
+                sample: packet[13] + 1,
+            };
+            let peak = std::mem::take(&mut meter.window_peak);
+            if job.events.send(Capture::Level(peak, twin)).is_ok() {
+                wake();
+            }
+        }
         if let Some(trace) = &mut trace
             && (meter.packets - 1).is_multiple_of(10)
         {
@@ -263,7 +280,7 @@ pub(super) fn run(
                     break Err("Abgebrochen");
                 }
                 wake();
-                break record(port, &job.cancel, job.debug);
+                break record(port, &job, wake);
             }
             std::thread::sleep(Duration::from_millis(12));
         };

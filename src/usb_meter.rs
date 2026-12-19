@@ -13,6 +13,7 @@ pub struct Meter {
     pub missing_blocks: u64,
     pub clipped: u64,
     pub peak: u16,
+    pub window_peak: u16,
     pub max_grip: u8,
     pub buttons: u8,
     pub trim: u16,
@@ -63,6 +64,7 @@ impl Meter {
             for pair in block[4..].as_chunks::<2>().0 {
                 let amplitude = i16::from_le_bytes(*pair).unsigned_abs();
                 self.peak = self.peak.max(amplitude);
+                self.window_peak = self.window_peak.max(amplitude);
                 self.clipped += u64::from(amplitude >= 32767);
                 self.power += u64::from(amplitude).pow(2);
             }
@@ -99,6 +101,21 @@ mod tests {
             p[j + 4..j + 6].copy_from_slice(&i16::MIN.to_le_bytes());
         }
         p
+    }
+    #[test]
+    fn clearing_window_keeps_take_peak() {
+        let mut meter = Meter::default();
+        meter.push(&fixture(0, 0)).unwrap();
+        assert_eq!(std::mem::take(&mut meter.window_peak), 32768);
+        let mut quiet = fixture(1, 2276);
+        for block in quiet[16..].as_chunks_mut::<68>().0 {
+            block[4..].fill(0);
+        }
+        meter.push(&quiet).unwrap();
+        assert_eq!(
+            (meter.window_peak, meter.peak, meter.clipped),
+            (0, 32768, 4)
+        );
     }
     #[test]
     fn wraps_clock_and_measures_pcm() {
