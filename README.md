@@ -4,7 +4,7 @@
 
 Hold a key, talk through a change, then read the prompt before it goes to your coding agent. Walkie is a small macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. You choose the [OpenCode](https://opencode.ai/) session **before** you speak.
 
-**Early prototype.** You can try dictation with your Mac’s built-in microphone today. The physical grip and buttons are still in development. End-to-end delivery to a live session and the global shortcut need more testing.
+**Early prototype.** You can try dictation with your Mac’s built-in microphone today. Version 0.1.1 adds live monitoring of the physical controls over USB. Mapping them to actions is still in development. End-to-end delivery to a live session and the global shortcut need more testing.
 
 <p align="center">
   <img src="docs/images/idle.png" width="46%" alt="Walkie in local mode, showing the FX-MIC and three controls">
@@ -16,7 +16,7 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
 
 ## Try your first recording
 
-**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.1.0), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first. The preview is ad-hoc signed and has not been notarized by Apple. Gatekeeper may block the download. You can build it locally instead.
+**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.1.1), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
 ### Build from source
 
@@ -48,13 +48,21 @@ Away from the window, try holding **Control + Option + Shift + R**. A small reco
 
 > **Privacy:** Use non-sensitive test prompts. Hex may retain dictations in its history. On send, the current OpenCode CLI transport puts the prompt in process arguments, which may be visible to local tools. Your agent may forward the text to its configured model provider. If delivery is uncertain, check the session before retrying.
 
+## USB sensor monitor
+
+Connect one EP-2350 running firmware 1.1.2 with a USB-C data cable. Close any other serial monitor. With Walkie idle, click the pulse icon or press **M**. Press **M** or **Esc** to return. If the device disconnects, reconnect it and reopen the panel.
+
+Walkie sends sensor queries to the device’s MicroPython console while this panel is open. It installs no files. The dots show FX and sample slot selections. The meters show grip position and shake intensity, with the highest shake reading since opening. X, Y and Z are raw accelerometer readings. The bottom row mirrors button presses. The last release shows the approximate hold time in milliseconds. Very short taps may fall between samples.
+
+Recording and sending are disabled in this view. The hardware’s own effects and sample playback remain active.
+
 ## The hardware behind Walkie
 
 The goal is to pick up a [Teenage Engineering EP-2350 FX-MIC](https://teenage.engineering/store/ep-2350), squeeze the orange grip, and talk to a session without reaching for the keyboard. The illustration above shows the device that inspired the controls.
 
 **Planned bench setup** · No hardware purchase is needed for the keyboard prototype.
 
-- **Controls:** EP-2350 FX-MIC → USB-C **data** cable → Mac. The grip and side buttons need a device-side integration. Walkie does not install scripts or change firmware.
+- **Controls:** EP-2350 FX-MIC → USB-C **data** cable → Mac. The sensor monitor works independently of the audio connection.
 - **Voice:** FX-MIC line output → coiled 3.5 mm cable → USB audio interface with a **line input** → Mac → Hex. The Sonos Line-In Adapter is the first planned test device. A headphone-only dongle cannot capture this signal.
 
 The two connections serve different purposes. We still need to verify the adapter, button events and quiet speech against the built-in Mac microphone. See [Tingle](https://github.com/tutorintelligence/tingle) for the hardware approach that inspired this project.

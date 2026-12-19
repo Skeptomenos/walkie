@@ -46,7 +46,9 @@ pub(super) fn install(mut app: App<State>) -> App<State> {
 
 fn shortcut(s: &mut State, phase: ShortcutPhase) {
     match phase {
-        ShortcutPhase::Pressed if !s.background.active && matches!(s.phase, Phase::Idle) => {
+        ShortcutPhase::Pressed
+            if s.monitor.is_none() && !s.background.active && matches!(s.phase, Phase::Idle) =>
+        {
             let space = Key::Text(" ".into());
             if s.held.contains(&space) {
                 return;

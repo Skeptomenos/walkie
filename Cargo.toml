@@ -1,10 +1,11 @@
 [package]
 name = "walkie"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [dependencies]
+libc = "0.2"
 rune = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
 serde_json = "1"

@@ -19,7 +19,11 @@ for size in 16 32 128 256 512; do
     sips -z "$double" "$double" "$out/Walkie.png" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Walkie.icns"
-codesign --force --sign - "$app"
+if [[ -n "${WALKIE_SIGN_IDENTITY:-}" ]]; then
+    codesign --force --options runtime --timestamp --sign "$WALKIE_SIGN_IDENTITY" "$app"
+else
+    codesign --force --sign - "$app"
+fi
 codesign --verify --strict "$app"
 zip="$out/Walkie-$version-$(uname -m).zip"
 ditto -c -k --keepParent "$app" "$zip"

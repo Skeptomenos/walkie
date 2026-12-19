@@ -1,6 +1,7 @@
 #[cfg_attr(test, allow(dead_code))] // The UI tests replace live I/O with fixtures.
 mod audio;
 mod background;
+mod monitor;
 #[cfg_attr(test, allow(dead_code))]
 mod targets;
 
@@ -42,9 +43,15 @@ struct State {
     pending: Option<Receiver<ResultEvent>>,
     held: Vec<Key>,
     background: background::Background,
+    monitor: Option<monitor::Panel>,
 }
 
 impl State {
+    fn toggle_monitor(&mut self) {
+        if self.monitor.take().is_none() && matches!(self.phase, Phase::Idle | Phase::Loading) {
+            self.monitor = Some(monitor::Panel::open(self.wake.clone()));
+        }
+    }
     fn work(&mut self, job: impl FnOnce() -> ResultEvent + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
@@ -126,6 +133,13 @@ impl State {
             return true;
         }
         self.held.push(event.key.clone());
+        if key == "m" || (key == "esc" && self.monitor.is_some()) {
+            self.toggle_monitor();
+            return true;
+        }
+        if self.monitor.is_some() {
+            return true;
+        }
         if self.choosing && key == "esc" {
             self.choosing = false;
             return true;
@@ -134,7 +148,6 @@ impl State {
             (Phase::Recording(..), "o" | "w" | "g") => {
                 self.message = "Aufnahme läuft · Leertaste loslassen".into()
             }
-            (_, "m") => self.message = "M ist frei · Leertaste für Hex halten".into(),
             (Phase::Loading | Phase::Transcribing(_) | Phase::Sending(..), "o" | "w" | "g") => {
                 self.message = "Bitte warten · Taste danach erneut drücken".into()
             }
@@ -282,6 +295,7 @@ const SESSIONS: &rune::Icon = symbol!(
 );
 const SEND: &rune::Icon = symbol!("walkie-send", "M3 4L21 12L3 20L6 12Z M6 12H20");
 const SPACE: &rune::Icon = symbol!("walkie-space", "M2 9V15H22V9");
+const SENSORS: &rune::Icon = symbol!("walkie-monitor", "M2 12H6L9 4L14 20L17 12H22");
 const LOCAL: &rune::Icon = symbol!("walkie-local", "M4 5H20V16H4Z M2 19H22");
 const TRASH: &rune::Icon = symbol!(
     "walkie-trash",
@@ -475,17 +489,44 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 )
                 .child(
                     col()
+                        .key("sensors")
+                        .size(30., 30.)
+                        .center()
+                        .radius(5.)
+                        .fill(if s.monitor.is_some() {
+                            ink
+                        } else {
+                            rgb(0xdad9d3)
+                        })
+                        .role("button")
+                        .label("Sensoren")
+                        .help("Sensoren · M")
+                        .cursor(rune::Cursor::Pointer)
+                        .on_press(|s: &mut State| s.toggle_monitor())
+                        .child(rune::icon(SENSORS, 21.).color(if s.monitor.is_some() {
+                            orange
+                        } else {
+                            ink
+                        })),
+                )
+                .child(
+                    col()
                         .key("close")
                         .size(28., 28.)
                         .center()
                         .role("button")
                         .label("Walkie ausblenden")
                         .cursor(rune::Cursor::Pointer)
-                        .on_press(|_: &mut State, tx: &mut rune::Tx| tx.close_window())
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                            s.monitor = None;
+                            tx.close_window()
+                        })
                         .child(label("×", 22., 400., ink)),
                 ),
         )
-        .child(
+        .child(if let Some(panel) = &s.monitor {
+            panel.display()
+        } else {
             col()
                 .key("display")
                 .grow(1.)
@@ -540,16 +581,18 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 .child(preview)
                 .child(label(&s.message, 13., 400., muted).w_full().wrap())
                 .child(col().h(1.).w_full().fill(rgb(0x585a54)))
-                .child(footer),
-        )
-        .child(
+                .child(footer)
+        })
+        .child(if let Some(panel) = &s.monitor {
+            panel.buttons()
+        } else {
             row()
                 .w_full()
                 .gap(12.)
                 .child(keycap(s, "o", "Aktualisieren", orange, rgb(0xb54112)))
                 .child(keycap(s, "w", "Session", rgb(0xfaf9f5), rgb(0xa6a59f)))
-                .child(keycap(s, "g", "Senden", rgb(0x535452), rgb(0x292a28))),
-        )
+                .child(keycap(s, "g", "Senden", rgb(0x535452), rgb(0x292a28)))
+        })
 }
 
 const DEFAULT_SIZE: (f32, f32) = (420., 476.);
@@ -558,10 +601,14 @@ fn app() -> AppSpec<State> {
     AppSpec {
         setup: Some(|s: &mut State, wake| {
             s.wake = Some(wake);
+            if !cfg!(test) && std::env::var("WALKIE_MONITOR").as_deref() == Ok("1") {
+                s.toggle_monitor();
+            }
             s.reload();
         }),
         poll: Some(|s, _, tx| {
             background::poll(s);
+            let sensor_change = s.monitor.as_mut().is_some_and(monitor::Panel::poll);
             if let Some(rx) = &s.pending
                 && let Ok(event) = rx.try_recv()
             {
@@ -570,7 +617,7 @@ fn app() -> AppSpec<State> {
                 tx.instant();
                 return true;
             }
-            false
+            sensor_change
         }),
         ..AppSpec::new("Walkie", DEFAULT_SIZE, State::default, view)
     }
@@ -637,7 +684,10 @@ fn main() {
                     w.resize_instant(DEFAULT_SIZE);
                 }
             }
-            "hide" => handle.hide(),
+            "hide" => {
+                handle.update(|s, _| s.monitor = None);
+                handle.hide()
+            }
             "quit" => handle.quit(),
             _ => {}
         },
@@ -648,6 +698,7 @@ fn main() {
             .accessory()
             .keep_running()
             .on_close(|s, _| {
+                s.monitor = None;
                 s.held.clear();
                 s.release();
                 background::poll(s);
@@ -696,6 +747,21 @@ mod tests {
         assert!(!s.choosing);
         assert_eq!(s.sessions[s.index].title, "Second");
     }
+    #[test]
+    fn monitor_isolates_controls_and_preserves_drafts() {
+        let mut s = State::default();
+        s.down(&key("m"));
+        assert!(s.monitor.is_some());
+        s.down(&key(" "));
+        s.down(&key("g"));
+        assert!(matches!(s.phase, Phase::Idle));
+        s.toggle_monitor();
+        s.phase = Phase::Draft(Target::preview(), "draft".into());
+        s.toggle_monitor();
+        assert!(s.monitor.is_none());
+        assert!(matches!(s.phase, Phase::Draft(..)));
+    }
+
     #[test]
     fn finished_dictation_requests_redraw_without_another_key() {
         let (sender, receiver) = mpsc::channel();
