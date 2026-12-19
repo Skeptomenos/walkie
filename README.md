@@ -4,7 +4,7 @@
 
 Hold a key, talk through a change, then read the prompt before it goes to your coding agent. Walkie is a small macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. You choose the [OpenCode](https://opencode.ai/) session **before** you speak.
 
-**Early prototype.** You can try dictation with your Mac’s built-in microphone today. Version 0.1.1 adds live monitoring of the physical controls over USB. Mapping them to actions is still in development. End-to-end delivery to a live session and the global shortcut need more testing.
+**Preview 0.2.0.** Squeeze the EP-2350 grip to dictate over one USB-C cable, or hold Space to use your Mac’s microphone. Review the draft in Walkie before sending. Live session delivery and the global shortcut still need testing.
 
 <p align="center">
   <img src="docs/images/idle.png" width="46%" alt="Walkie in local mode, showing the FX-MIC and three controls">
@@ -16,7 +16,7 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
 
 ## Try your first recording
 
-**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.1.1), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
+**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.0), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
 ### Build from source
 
@@ -38,7 +38,7 @@ The **×** hides the window. Click the microphone in the menu bar to bring it ba
 
 For delivery, Walkie expects the OpenCode CLI at `~/.local/bin/opencode` with a running service that supports `opencode api`. Discovery is limited to `~/workspace/personal`, including nested Git repositories and worktrees. It skips archived sessions and child sessions. If the directory is absent, Walkie stays in local preview.
 
-The source build uses **A / S / D**. The v0.1.1 download and screenshots use **O / W / G** respectively.
+Version 0.2.0 uses **A / S / D**. Older screenshots show **O / W / G** respectively.
 
 - **A · Refresh** — scan for sessions. Large workspaces can take a while.
 - **S · Session** — cycle through destinations, or click the session title and pick a row.
@@ -52,13 +52,13 @@ Away from the window, try holding **Control + Option + Shift + R**. A small reco
 
 ## USB sensor monitor
 
-Connect one EP-2350 running firmware 1.1.2 with a USB-C data cable. Close any other serial monitor. In the source build, the microphone illustration mirrors grip travel, side buttons and both LED banks. Walkie reconnects automatically. Click the pulse icon or press **M** for details. Press **M** or **Esc** to return.
+Connect one EP-2350 running firmware 1.1.2 with a USB-C data cable. Close any other serial monitor. The microphone illustration mirrors grip travel, side buttons and both LED banks. Walkie reconnects automatically. Click the pulse icon or press **M** for details. Press **M** or **Esc** to return.
 
 Walkie sends sensor queries to the device’s MicroPython console while the window is open (only in the panel in v0.1.1). Hide the window to release the port. It installs no files. The dots show FX and sample slot selections. The meters show grip position and shake intensity, with the highest shake reading since opening. X, Y and Z are raw accelerometer readings. The bottom row mirrors button presses. The last release shows the approximate hold time in milliseconds. Very short taps may fall between samples.
 
 Recording and sending are disabled in this view. The hardware’s own effects and sample playback remain active.
 
-### USB grip dictation (experimental source build)
+### USB grip dictation (experimental)
 
 With the main window open, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully before 60 seconds. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. The sensor and audio panels and hidden window disable grip dictation. Space still uses Hex's regular input.
 
@@ -66,7 +66,7 @@ The first USB attempt streams a WAV in memory to the running Hex desktop API wit
 
 The experimental reader runs in RAM on firmware 1.1.2 and temporarily changes audio DMA routing. Avoid disconnecting or quitting during capture. If interrupted, release the grip and power-cycle the mic before retrying. No firmware or device files are installed.
 
-### USB audio lab (source build)
+### USB audio lab
 
 USB dictation makes at most four Hex attempts: original, +9 dB, +15 dB, then peak normalization to −2 dBFS. Each retry starts from the original PCM and respects the same peak ceiling. Walkie skips duplicate gains and stops on text or operational errors. If speech remains undetected, it shows the last measured dial position and suggests a setting or a closer speaking distance. Debug JSON records each attempt. Saved WAVs and RAW mode remain unchanged.
 
@@ -82,7 +82,7 @@ Hold the grip, speak, release, then click **A merken** to keep the first peak as
 
 The goal is to pick up a [Teenage Engineering EP-2350 FX-MIC](https://teenage.engineering/store/ep-2350), squeeze the orange grip, and talk to a session without reaching for the keyboard. The illustration above shows the device that inspired the controls.
 
-**Planned bench setup** · No hardware purchase is needed for the keyboard prototype.
+**Alternative analog test setup** · USB grip dictation already carries audio and controls over one cable. The following comparison is optional.
 
 - **Controls:** EP-2350 FX-MIC → USB-C **data** cable → Mac. The sensor monitor works independently of the audio connection.
 - **Voice:** FX-MIC line output → coiled 3.5 mm cable → USB audio interface with a **line input** → Mac → Hex. The Sonos Line-In Adapter is the first planned test device. A headphone-only dongle cannot capture this signal.
