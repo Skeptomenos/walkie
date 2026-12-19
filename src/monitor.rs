@@ -68,10 +68,17 @@ impl Drop for Port {
 }
 impl Port {
     fn open() -> Result<Self, &'static str> {
-        let out = std::process::Command::new("/usr/sbin/ioreg")
-            .args(["-r", "-n", "EP-2350 1.1.2", "-l", "-w0"])
-            .output()
-            .map_err(|_| "USB nicht verfügbar")?;
+        let out = crate::process::run(
+            std::process::Command::new("/usr/sbin/ioreg").args([
+                "-r",
+                "-n",
+                "EP-2350 1.1.2",
+                "-l",
+                "-w0",
+            ]),
+            3,
+        )
+        .map_err(|_| "USB nicht verfügbar")?;
         let info = String::from_utf8_lossy(&out.stdout);
         let ports: Vec<_> = info
             .lines()

@@ -91,6 +91,8 @@ The two connections serve different purposes. We still need to verify the adapte
 
 ## Development
 
+Walkie limits each OpenCode CLI call to 15 seconds. If a send times out, check the selected session before sending again. Walkie keeps the draft and never retries a send automatically. The local Hex helper has a 22-second host timeout. If it stops responding, Walkie discards the helper and falls back to the CLI. Each file transcription has a 30-second CLI timeout.
+
 ```sh
 bash macos/check.sh
 ```

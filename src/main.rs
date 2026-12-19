@@ -2,6 +2,7 @@
 mod audio;
 mod background;
 mod monitor;
+mod process;
 #[cfg_attr(test, allow(dead_code))]
 mod targets;
 mod usb_meter;

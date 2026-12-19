@@ -80,7 +80,7 @@ pub fn process(mut take: Take, raw: bool) -> Completed {
         };
         if !raw
             && take.rejected.is_none()
-            && let Ok(status) = Command::new(HEX).arg("status").output()
+            && let Ok(status) = crate::process::run(Command::new(HEX).arg("status"), 2)
         {
             let text = String::from_utf8_lossy(&status.stdout);
             data["hex_model"] = serde_json::json!(
@@ -147,6 +147,8 @@ fn no_speech(trim: u8) -> String {
 fn with_retry(
     pcm: &[u8],
     trim: u8,
+    started: Instant,
+    passes: usize,
     mut debug: Option<&mut serde_json::Value>,
     mut transcribe: impl FnMut(&[u8]) -> Result<Option<String>, String>,
 ) -> Result<String, String> {
@@ -155,6 +157,7 @@ fn with_retry(
     let mut ceiling = None;
     for (pass, key) in ["hex_original", "hex_retry", "hex_retry_2", "hex_retry_3"]
         .into_iter()
+        .take(passes)
         .enumerate()
     {
         if pass > 0 {
@@ -186,7 +189,7 @@ fn with_retry(
                 boosted.extend(((f64::from(sample) * gain).round() as i16).to_le_bytes());
             }
         }
-        let start = Instant::now();
+        let start = if pass == 0 { started } else { Instant::now() };
         let outcome = transcribe(if pass == 0 { pcm } else { &boosted });
         if let Some(data) = debug.as_deref_mut() {
             data[key] = serde_json::json!({
@@ -209,7 +212,6 @@ fn with_retry(
 
 struct Bridge {
     child: Child,
-    output: std::io::BufReader<std::process::ChildStdout>,
 }
 
 impl Drop for Bridge {
@@ -235,7 +237,7 @@ impl Bridge {
         if !script.is_file() {
             return None;
         }
-        let mut child = Command::new("/opt/homebrew/bin/node")
+        let child = Command::new("/opt/homebrew/bin/node")
             .env_clear()
             .current_dir("/")
             .arg(script)
@@ -244,51 +246,82 @@ impl Bridge {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let output = std::io::BufReader::new(child.stdout.take()?);
-        Some(Self { child, output })
+        Some(Self { child })
     }
     fn run(&mut self, pcm: &[u8]) -> Option<String> {
-        use std::io::{BufRead, Write};
-        let input = self.child.stdin.as_mut()?;
-        input.write_all(&wav_header(pcm.len() as u32)).ok()?;
-        input.write_all(pcm).ok()?;
-        let mut line = String::new();
-        self.output.read_line(&mut line).ok()?;
+        use std::io::{BufRead, Read, Write};
+        let mut input = self.child.stdin.take()?;
+        let mut output = self.child.stdout.take()?;
+        let pcm = pcm.to_vec();
+        let (input, output, line) =
+            crate::process::bounded(&mut self.child, Duration::from_secs(22), move || {
+                input.write_all(&wav_header(pcm.len() as u32))?;
+                input.write_all(&pcm)?;
+                let mut line = String::new();
+                std::io::BufReader::new((&mut output).take(1024 * 1024)).read_line(&mut line)?;
+                if !line.ends_with('\n') {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok((input, output, line))
+            })
+            .ok()?;
+        self.child.stdin = Some(input);
+        self.child.stdout = Some(output);
         let reply: serde_json::Value = serde_json::from_str(&line).ok()?;
         Some(reply["transcript"].as_str()?.trim().to_owned())
     }
 }
 
-fn direct(pcm: &[u8]) -> Option<String> {
+// A lost response may have reached Hex. Charge it against the retry limit.
+fn direct(pcm: &[u8]) -> Result<Option<String>, ()> {
     static BRIDGE: std::sync::Mutex<Option<Bridge>> = std::sync::Mutex::new(None);
-    let mut slot = BRIDGE.lock().ok()?;
+    let mut slot = BRIDGE.lock().map_err(|_| ())?;
     if slot.is_none() {
         *slot = Bridge::start();
     }
-    let reply = slot.as_mut()?.run(pcm);
+    let Some(bridge) = slot.as_mut() else {
+        return Ok(None);
+    };
+    let reply = bridge.run(pcm);
     if reply.is_none() {
         *slot = None;
     }
-    reply
+    reply.map(Some).ok_or(())
 }
 
-fn dictate(
+fn dictate(pcm: &[u8], trim: u8, debug: Option<&mut serde_json::Value>) -> Result<String, String> {
+    dictate_with(pcm, trim, debug, direct, usb_transcript)
+}
+
+fn dictate_with(
     pcm: &[u8],
     trim: u8,
     mut debug: Option<&mut serde_json::Value>,
+    api: impl FnOnce(&[u8]) -> Result<Option<String>, ()>,
+    mut cli: impl FnMut(&[u8]) -> Result<Option<String>, String>,
 ) -> Result<String, String> {
-    let mut first = true;
-    let mut used_api = false;
-    let result = with_retry(pcm, trim, debug.as_deref_mut(), |samples| {
-        if std::mem::take(&mut first)
-            && let Some(text) = direct(samples)
-        {
-            used_api = true;
-            return Ok((!text.is_empty()).then_some(text));
-        }
-        usb_transcript(samples)
-    });
+    let started = Instant::now();
+    let reply = api(pcm);
+    let lost = reply.is_err();
+    let mut first = reply.ok().flatten();
+    let used_api = first.is_some();
+    let result = with_retry(
+        pcm,
+        trim,
+        started,
+        if lost { 3 } else { 4 },
+        debug.as_deref_mut(),
+        |samples| {
+            if let Some(text) = first.take() {
+                return Ok((!text.is_empty()).then_some(text));
+            }
+            cli(samples)
+        },
+    );
     if let Some(data) = debug {
+        if lost {
+            data["hex_api_error"] = "No confirmed response".into();
+        }
         data["hex_original"]["transport"] = if used_api { "api-segment" } else { "cli" }.into();
         if used_api {
             data["hex_original"]["model"] = "cohere_transcribe_2/de".into();
@@ -323,11 +356,8 @@ fn usb_transcript(pcm: &[u8]) -> Result<Option<String>, String> {
             .and_then(|_| file.write_all(pcm))
             .map_err(|_| "WAV-Schreibfehler")?;
         drop(file);
-        let out = Command::new(HEX)
-            .arg("transcribe")
-            .arg(&path)
-            .output()
-            .map_err(|_| "Hex konnte nicht gestartet werden")?;
+        let out = crate::process::run(Command::new(HEX).arg("transcribe").arg(&path), 30)
+            .map_err(|_| "Hex antwortet nicht")?;
         if out.status.code() == Some(4)
             || (out.status.success() && out.stdout.iter().all(u8::is_ascii_whitespace))
         {
@@ -389,33 +419,16 @@ impl Recording {
             .map_err(|_| "Hex-Status unbekannt")?
             .is_none()
         {
-            let stop = Command::new(HEX)
-                .args(["dictation", "stop"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if !stop.is_ok_and(|s| s.success()) {
+            let stop = crate::process::run(Command::new(HEX).args(["dictation", "stop"]), 10);
+            if !stop.is_ok_and(|s| s.status.success()) {
                 // Hex may already be finishing the print request. Never issue a second
                 // global stop: it could target a new dictation from another app.
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while self
-                    .child
-                    .try_wait()
-                    .map_err(|_| "Hex-Status unbekannt")?
-                    .is_none()
-                {
-                    if Instant::now() >= deadline {
-                        let _ = self.child.kill();
-                        let _ = self.child.wait();
-                        return Err("Keine Antwort · Aufnahmestatus in Hex prüfen".into());
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
+                let output = crate::process::finish(self.child, Duration::from_secs(2))
+                    .map_err(|_| "Keine Antwort · Aufnahmestatus in Hex prüfen")?;
+                return result(output.status.code(), &output.stdout);
             }
         }
-        let output = self
-            .child
-            .wait_with_output()
+        let output = crate::process::finish(self.child, Duration::from_secs(30))
             .map_err(|_| "Hex antwortet nicht")?;
         result(output.status.code(), &output.stdout)
     }
@@ -425,11 +438,31 @@ impl Recording {
 mod tests {
     use super::*;
     #[test]
+    fn missing_helper_and_lost_reply_have_different_retry_budgets() {
+        for lost in [false, true] {
+            let mut calls = 0;
+            let mut data = serde_json::json!({});
+            let result = dictate_with(
+                &100i16.to_le_bytes(),
+                55,
+                Some(&mut data),
+                |_| if lost { Err(()) } else { Ok(None) },
+                |_| {
+                    calls += 1;
+                    Ok(None)
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(calls, if lost { 3 } else { 4 });
+            assert_eq!(data.get("hex_retry_3").is_none(), lost);
+        }
+    }
+    #[test]
     fn retry_only_on_no_speech_and_log_both_passes() {
         let mut data = serde_json::json!({});
         let pcm = 1000i16.to_le_bytes();
         let mut calls = 0;
-        let text = with_retry(&pcm, 53, Some(&mut data), |bytes| {
+        let text = with_retry(&pcm, 53, Instant::now(), 4, Some(&mut data), |bytes| {
             calls += 1;
             if calls == 1 {
                 assert_eq!(bytes, pcm);
@@ -445,13 +478,13 @@ mod tests {
         assert_eq!(data["hex_retry"]["text"], "Hallo");
         for outcome in [Ok(Some("Original".to_string())), Err("Fehler".to_string())] {
             let mut once = Some(outcome);
-            let _ = with_retry(&pcm, 53, None, |_| once.take().unwrap());
+            let _ = with_retry(&pcm, 53, Instant::now(), 4, None, |_| once.take().unwrap());
         }
     }
     #[test]
     fn four_distinct_attempts_then_trim_hint() {
         let mut peaks = vec![];
-        let err = with_retry(&1000i16.to_le_bytes(), 49, None, |b| {
+        let err = with_retry(&1000i16.to_le_bytes(), 49, Instant::now(), 4, None, |b| {
             peaks.push(i16::from_le_bytes(b.try_into().unwrap()));
             Ok(None)
         })
@@ -466,13 +499,20 @@ mod tests {
         for (sample, expected) in [(-20000i16, 2), (i16::MIN, 1), (0, 1)] {
             let mut count = 0;
             assert!(
-                with_retry(&sample.to_le_bytes(), 53, None, |bytes| {
-                    count += 1;
-                    if count == 2 {
-                        assert_eq!(bytes, (-26028i16).to_le_bytes());
+                with_retry(
+                    &sample.to_le_bytes(),
+                    53,
+                    Instant::now(),
+                    4,
+                    None,
+                    |bytes| {
+                        count += 1;
+                        if count == 2 {
+                            assert_eq!(bytes, (-26028i16).to_le_bytes());
+                        }
+                        Ok(None)
                     }
-                    Ok(None)
-                })
+                )
                 .is_err()
             );
             assert_eq!(count, expected);

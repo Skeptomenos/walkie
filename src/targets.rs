@@ -58,7 +58,7 @@ fn api(path: &str, body: Option<Value>) -> Result<Value, String> {
     } else {
         command.args(["get", path]);
     }
-    let output = command.output().map_err(|_| "Cannot run OpenCode")?;
+    let output = crate::process::run(&mut command, 15).map_err(|_| "OpenCode antwortet nicht")?;
     if !output.status.success() {
         return Err("OpenCode request failed".into());
     }
@@ -232,6 +232,7 @@ fn sessions(directory: &str) -> Result<Vec<Target>, String> {
     }
     let (project, relative) = project(directory)?;
     let mut targets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     loop {
         let rows = page["data"]
             .as_array()
@@ -246,11 +247,11 @@ fn sessions(directory: &str) -> Result<Vec<Target>, String> {
         let Some(next) = page["cursor"]["next"].as_str() else {
             break;
         };
+        if !seen.insert(next.to_owned()) || seen.len() > 100 {
+            return Err("OpenCode session pagination failed".into());
+        }
         // The server cursor carries the original exact directory and archive filters.
         let following = api(&format!("/api/session?cursor={}", query_path(next)), None)?;
-        if following["cursor"]["next"] == next {
-            return Err("OpenCode session cursor did not advance".into());
-        }
         page = following;
     }
     Ok(targets)
@@ -302,23 +303,37 @@ fn deliver(target: &Target, payload: Value) -> Result<(), String> {
     if target.id.is_empty() {
         return Err("Local preview cannot be sent".into());
     }
-    let path = format!("/api/session/{}", target.id);
     let (current, relative) = project(&target.directory)?;
+    deliver_checked(target, payload, &current, &relative, api)
+}
+
+fn deliver_checked(
+    target: &Target,
+    payload: Value,
+    current: &str,
+    relative: &str,
+    mut request: impl FnMut(&str, Option<Value>) -> Result<Value, String>,
+) -> Result<(), String> {
+    let path = format!("/api/session/{}", target.id);
     if current != target.project
         || parse(
-            &api(&path, None)?["data"],
+            &request(&path, None)?["data"],
             &target.project,
             &target.directory,
-            &relative,
+            relative,
         )
         .as_ref()
             != Some(target)
     {
         return Err("Session changed. Refresh and select it again.".into());
     }
-    let response = api(&format!("{path}/prompt"), Some(payload))?;
+    let response = request(&format!("{path}/prompt"), Some(payload))
+        .map_err(|_| "Versand unklar · OpenCode vor erneutem Senden prüfen")?;
     let item = &response["data"];
-    if item["type"] != "user" || item["sessionID"] != target.id || !item["id"].is_string() {
+    if item["type"] != "user"
+        || item["sessionID"] != target.id
+        || !item["id"].as_str().is_some_and(|s| !s.trim().is_empty())
+    {
         return Err("Delivery unconfirmed. Check OpenCode before retrying.".into());
     }
     Ok(())
@@ -375,6 +390,45 @@ mod tests {
     fn fixture() -> Value {
         json!({"id":"ses_123","title":"Notes","projectID":"personal",
                "location":{"directory":ROOT},"time":{"created":1,"updated":2}})
+    }
+
+    #[test]
+    fn delivery_rechecks_target_and_never_retries_uncertain_posts() {
+        let target = parse(&fixture(), "personal", ROOT).unwrap();
+        for case in ["ok", "timeout", "wrong", "empty", "archived"] {
+            let mut posts = 0;
+            let result = deliver_checked(
+                &target,
+                json!({"text":"test"}),
+                "personal",
+                "",
+                |path, body| {
+                    if body.is_none() {
+                        assert_eq!(path, "/api/session/ses_123");
+                        let mut row = fixture();
+                        if case == "archived" {
+                            row["time"]["archived"] = json!(3);
+                        }
+                        return Ok(json!({"data":row}));
+                    }
+                    posts += 1;
+                    assert_eq!(path, "/api/session/ses_123/prompt");
+                    assert_eq!(body, Some(json!({"text":"test"})));
+                    if case == "timeout" {
+                        return Err("timeout".into());
+                    }
+                    let session = if case == "wrong" {
+                        "ses_other"
+                    } else {
+                        "ses_123"
+                    };
+                    let id = if case == "empty" { "" } else { "msg_1" };
+                    Ok(json!({"data":{"type":"user","id":id,"sessionID":session}}))
+                },
+            );
+            assert_eq!(result.is_ok(), case == "ok");
+            assert_eq!(posts, usize::from(case != "archived"));
+        }
     }
 
     #[test]

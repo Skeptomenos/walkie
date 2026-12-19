@@ -25,6 +25,39 @@ impl Target {
     }
 }
 #[test]
+fn unplug_during_continuation_preserves_target_and_draft() {
+    for explicit in [false, true] {
+        let (tx, events) = mpsc::channel();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut s = State {
+            phase: Phase::Usb(
+                Target {
+                    title: "Frozen".into(),
+                },
+                UsbSession {
+                    events,
+                    cancel: cancel.clone(),
+                    ready: true,
+                    active: true,
+                },
+            ),
+            previous_draft: Some("Keep this".into()),
+            ..Default::default()
+        };
+        if explicit {
+            tx.send(monitor::Capture::Finished(Err("USB getrennt")))
+                .unwrap();
+        }
+        drop(tx);
+        assert!(s.poll_usb());
+        assert!(
+            matches!(s.phase,Phase::Draft(ref target,ref body) if target.title=="Frozen" && body=="Keep this")
+        );
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(s.pending.is_none() && s.message.contains("USB"));
+    }
+}
+#[test]
 fn refresh_preserves_selected_session_after_reordering() {
     let mut s = State {
         sessions: list().unwrap(),
