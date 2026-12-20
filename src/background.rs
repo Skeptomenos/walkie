@@ -44,7 +44,18 @@ impl Background {
         self.clear_at = None;
         let style = self.style;
         if let Some(hud) = &self.indicator {
+            let placement = match mode {
+                Mode::Recording => Some(crate::notch::position(style.width())),
+                Mode::Notice(_) => Some(crate::notch::position(298.)),
+                _ => None,
+            };
+            if let Some(current) = placement {
+                hud.set_placement(current.map(|(rect, _)| rect));
+            }
             hud.update(move |s, tx| {
+                if let Some(current) = placement {
+                    s.docked = current.is_some_and(|(_, dock)| dock);
+                }
                 if mode == Mode::Recording {
                     s.style = style;
                 }
@@ -167,10 +178,11 @@ pub(super) fn install(mut app: App<State>) -> App<State> {
     let hud = app.overlay(
         OverlaySpec::new("Walkie", indicator::SIZE, indicator::view)
             .edge(ScreenEdge::Top)
-            .margin(8.)
+            .margin(48.)
             .poll(indicator::poll)
             .options(OverlayOptions {
                 display: DisplayTarget::UnderPointer,
+                level: rune::OverlayLevel::AboveStatus,
                 keys: KeyPolicy::None,
                 input: OverlayInput::None,
                 ..Default::default()

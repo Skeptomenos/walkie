@@ -7,5 +7,7 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSScreen", "NSEvent", "NSWorkspace", "NSRunningApplication"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
 serde_json = "1"

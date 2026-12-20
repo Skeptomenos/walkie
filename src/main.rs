@@ -8,6 +8,7 @@ mod focus;
 mod indicator;
 mod language;
 mod monitor;
+mod notch;
 mod process;
 #[cfg_attr(test, allow(dead_code))]
 mod targets;

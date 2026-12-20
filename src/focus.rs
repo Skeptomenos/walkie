@@ -16,6 +16,7 @@ unsafe extern "C" {
     fn AXIsProcessTrustedWithOptions(options: Ref) -> u8;
     static kAXTrustedCheckOptionPrompt: Ref;
     fn AXUIElementCreateSystemWide() -> Ref;
+    fn AXUIElementCreateApplication(pid: i32) -> Ref;
     fn AXUIElementGetTypeID() -> usize;
     fn AXUIElementGetPid(element: Ref, pid: *mut i32) -> i32;
     fn AXUIElementSetMessagingTimeout(element: Ref, seconds: f32) -> i32;
@@ -32,6 +33,10 @@ unsafe extern "C" {
     fn CFRelease(value: Ref);
     fn CFEqual(left: Ref, right: Ref) -> u8;
     fn CFGetTypeID(value: Ref) -> usize;
+    fn CFArrayGetTypeID() -> usize;
+    fn CFArrayGetCount(array: Ref) -> isize;
+    fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
+    fn CFRetain(value: Ref) -> Ref;
     fn CFNumberGetTypeID() -> usize;
     fn CFNumberGetValue(value: Ref, kind: isize, out: *mut isize) -> u8;
     fn CFStringCreateWithBytes(
@@ -214,6 +219,66 @@ fn empty_value(caret: &Range, characters: isize) -> Result<Write> {
         Ok(Write::EmptyValue)
     } else {
         Err(NOT_EMPTY)
+    }
+}
+
+// Read geometry only. On any missing menu attribute keep the HUD below the bar.
+pub fn menu_end(pid: i32) -> Result<f32> {
+    if pid <= 0 || !trusted() {
+        return Err(PERMISSION);
+    }
+    // SAFETY: Create returns a retained object; check it before wrapping it.
+    let raw = unsafe { AXUIElementCreateApplication(pid) };
+    if raw.is_null() {
+        return Err(UNSUPPORTED);
+    }
+    let app = Element(Owned(raw));
+    // SAFETY: app is a live AX object.
+    if unsafe { AXUIElementSetMessagingTimeout(raw, 0.05) } != 0 {
+        return Err(UNSUPPORTED);
+    }
+    let bar = app.element("AXMenuBar")?;
+    let items = bar.required("AXChildren")?;
+    // SAFETY: check the array type before reading any indexed elements.
+    let count = unsafe {
+        if CFGetTypeID(items.0) != CFArrayGetTypeID() {
+            return Err(UNSUPPORTED);
+        }
+        CFArrayGetCount(items.0)
+    };
+    let mut end = 0_f64;
+    for i in 0..count {
+        // SAFETY: i is in bounds. Retain the checked element for Owned.
+        let item = unsafe {
+            let child = CFArrayGetValueAtIndex(items.0, i);
+            if child.is_null() || CFGetTypeID(child) != AXUIElementGetTypeID() {
+                return Err(UNSUPPORTED);
+            }
+            Element(Owned(CFRetain(child)))
+        };
+        let pair = |name, kind| {
+            let v = item.required(name)?;
+            let mut xy = [0_f64; 2];
+            // SAFETY: CGPoint (1) and CGSize (2) both contain two CGFloat values.
+            if unsafe {
+                CFGetTypeID(v.0) != AXValueGetTypeID()
+                    || AXValueGetValue(v.0, kind, xy.as_mut_ptr().cast()) == 0
+            } {
+                return Err(UNSUPPORTED);
+            }
+            Ok(xy[0])
+        };
+        let x = pair("AXPosition", 1)?;
+        let width = pair("AXSize", 2)?;
+        if !x.is_finite() || !width.is_finite() || width < 0. {
+            return Err(UNSUPPORTED);
+        }
+        end = end.max(x + width);
+    }
+    if end > 0. {
+        Ok(end as f32)
+    } else {
+        Err(UNSUPPORTED)
     }
 }
 

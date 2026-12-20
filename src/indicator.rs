@@ -3,10 +3,16 @@ use rune::{Color, Cx, El, Tx, col, row};
 use std::time::Duration;
 
 pub const EXIT: Duration = Duration::from_millis(220);
-pub const SIZE: (f32, f32) = (300., 40.);
+pub const SIZE: (f32, f32) = (300., 28.);
 const COLUMNS: i32 = 43;
 const PITCH: f32 = 3.;
 const WIDTH: f32 = 162.;
+
+impl Style {
+    pub fn width(self) -> f32 {
+        if self == Self::Lab { 208. } else { WIDTH }
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Style {
@@ -51,6 +57,7 @@ pub enum Mode {
 
 #[derive(Default)]
 pub struct Indicator {
+    pub docked: bool,
     pub style: Style,
     peaks: [u16; 32],
     usb: bool,
@@ -78,6 +85,7 @@ impl Indicator {
             *self = Self {
                 open,
                 style: self.style,
+                docked: self.docked,
                 ..Default::default()
             };
         }
@@ -180,8 +188,15 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
     let ivory = rgb(0xfff8e6);
     let dark = rgb(0x171816);
     let root = row().size(SIZE.0, SIZE.1).center();
-    let case = |w| row().size(w, 36.).radius(8.).fill(rgb(0x61625d)).center();
-    let face = |w: f32| row().size(w - 2., 34.).radius(7.).fill(dark);
+    let case = |w| {
+        let frame = row().size(w, 28.).radius(7.).fill(rgb(0x61625d)).center();
+        if s.docked {
+            frame.absolute(SIZE.0 - w, 0.)
+        } else {
+            frame
+        }
+    };
+    let face = |w: f32| row().size(w - 2., 26.).radius(6.).fill(dark);
     let lamp = |color| col().size(9., 9.).radius(4.5).fill(color);
     let message = match s.mode {
         Mode::Off => return root,
@@ -199,7 +214,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
         Mode::Processing | Mode::Closing => "Walkie · Hex …",
     };
     let p = if reduced { 1. } else { s.open };
-    let full = if s.style == Style::Lab { 208. } else { WIDTH };
+    let full = s.style.width();
     let width = 32. + (full - 32.) * (p * p * (3. - 2. * p));
     let mut panel = face(width).label(s.lang.text(message)).child(
         lamp(if s.mode == Mode::Recording {
@@ -207,10 +222,10 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
         } else {
             ivory
         })
-        .absolute(10.5, 12.5),
+        .absolute(10.5, 8.5),
     );
     if width > 40. {
-        panel = panel.child(col().absolute(24., 6.).size(1., 22.).fill(rgb(0x484944)));
+        panel = panel.child(col().absolute(24., 4.).size(1., 18.).fill(rgb(0x484944)));
     }
     if s.style == Style::Lab {
         let peak = *s.peaks[26..].iter().max().unwrap();
@@ -232,11 +247,11 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
             panel = panel.child(
                 col()
                     .absolute(32., 0.)
-                    .size(41., 34.)
+                    .size(41., 26.)
                     .center()
                     .child(label(
                         &reading,
-                        14.,
+                        12.,
                         600.,
                         if reading == "CLIP" {
                             rgb(0xff4433)
@@ -244,7 +259,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
                             ivory
                         },
                     ))
-                    .child(label(unit, 9., 550., dim)),
+                    .child(label(unit, 8., 550., dim)),
             );
         }
         for (i, &sample) in s.peaks.iter().enumerate() {
@@ -253,7 +268,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
                 break;
             }
             let level = ((db(sample) + 80.) / 80.).clamp(0., 1.);
-            let h = if reduced { 1. } else { (level * 24.).max(1.) };
+            let h = if reduced { 1. } else { (level * 20.).max(1.) };
             let color = if sample >= 32767 {
                 rgb(0xff4433)
             } else if level > 0.15 {
@@ -261,7 +276,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
             } else {
                 rgb(0x71736d)
             };
-            panel = panel.child(col().absolute(x, 17. - h / 2.).size(2.8, h).fill(color));
+            panel = panel.child(col().absolute(x, 13. - h / 2.).size(2.8, h).fill(color));
         }
         return root.child(case(width).child(panel));
     }
@@ -293,7 +308,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
             };
             panel = panel.child(
                 col()
-                    .absolute(28. + half + offset - 1., 16. + line as f32 * PITCH)
+                    .absolute(28. + half + offset - 1., 12. + line as f32 * 2.5)
                     .size(2., 2.)
                     .radius(1.)
                     .fill(color),
