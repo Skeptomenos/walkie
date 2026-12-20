@@ -34,7 +34,7 @@ fn defaults() -> Map {
 }
 #[derive(Default)]
 pub struct Desktop {
-    pub led: u8,
+    pub lights: lights::Lights,
     pub language: Language,
     pub dragging: Option<usize>,
     pub drop_target: Option<usize>,
@@ -158,11 +158,15 @@ impl Desktop {
         Some(std::env::home_dir()?.join("Library/Application Support/Walkie/controls-v1.json"))
     }
     pub fn load(&mut self) {
-        self.led = Self::path()
+        let legacy = Self::path()
             .and_then(|p| std::fs::read(p.with_file_name("continuous-led")).ok())
             .and_then(|data| data.first().copied())
             .filter(|v| *v <= 3)
             .unwrap_or_default();
+        if let Some(path) = Self::path() {
+            self.lights
+                .load(&path.with_file_name("lights-v1.json"), legacy);
+        }
         let Some(data) = Self::path().and_then(|p| std::fs::read(p).ok()) else {
             return;
         };
@@ -187,24 +191,20 @@ impl Desktop {
         )?;
         std::fs::rename(tmp, path)
     }
+    pub fn save_lights(&self) -> std::io::Result<()> {
+        if cfg!(test) || std::env::args().skip(1).any(|a| a.starts_with("--")) {
+            return Ok(());
+        }
+        let path = Self::path()
+            .ok_or_else(|| std::io::Error::other("HOME"))?
+            .with_file_name("lights-v1.json");
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&self.lights.profiles)?)?;
+        std::fs::rename(tmp, path)
+    }
 }
 impl State {
-    pub fn set_led(&mut self, mode: u8) {
-        if !cfg!(test)
-            && let Some(path) = Desktop::path()
-        {
-            let file = path.with_file_name("continuous-led");
-            if std::fs::create_dir_all(file.parent().unwrap())
-                .and_then(|_| std::fs::write(file, [mode]))
-                .is_err()
-            {
-                self.message = "Profil konnte nicht gespeichert werden".into();
-                return;
-            }
-        }
-        self.desktop.led = mode;
-        self.standby = None;
-    }
     pub fn navigate(&mut self, n: usize) {
         if !matches!(self.phase, Phase::Idle | Phase::Loading | Phase::Draft(..)) {
             return;

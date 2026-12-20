@@ -59,9 +59,21 @@ fn parse(line: &str) -> Option<Sample> {
     })
 }
 
-struct Port(std::fs::File, libc::termios, Option<Instant>);
+type LampSignal = Arc<std::sync::atomic::AtomicU16>;
+struct Port(
+    std::fs::File,
+    libc::termios,
+    Option<Instant>,
+    LampSignal,
+    u16,
+);
 impl Drop for Port {
     fn drop(&mut self) {
+        if self.4 != 0 {
+            let _ = self
+                .0
+                .write_all(b"ui.led_control(1);ui.leds(fx_pos,sam_pos)\r");
+        }
         // The descriptor is still owned by self and the settings came from this port.
         unsafe {
             libc::tcsetattr(self.0.as_raw_fd(), libc::TCSANOW, &self.1);
@@ -69,7 +81,7 @@ impl Drop for Port {
     }
 }
 impl Port {
-    fn open() -> Result<Self, &'static str> {
+    fn open(signal: LampSignal) -> Result<Self, &'static str> {
         let out = crate::process::run(
             std::process::Command::new("/usr/sbin/ioreg").args([
                 "-r",
@@ -122,11 +134,24 @@ impl Port {
             if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
                 return Err("USB-Konfiguration fehlgeschlagen");
             }
-            Ok(Self(f, original, None))
+            Ok(Self(f, original, None, signal, u16::MAX))
         }
     }
     fn read_sample(&mut self, lab: bool) -> Result<Sample, &'static str> {
         let err = "Keine Sensordaten · USB prüfen";
+        let next = self.3.load(Ordering::Relaxed);
+        if next != self.4 {
+            self.4 = next;
+            if next == 0 {
+                self.0
+                    .write_all(b"ui.led_control(1);ui.leds(fx_pos,sam_pos);")
+                    .map_err(|_| err)?;
+            } else {
+                let mask = next & 255;
+                let level = f32::from(next >> 8) / 4.;
+                write!(self.0,"ui.led_control(0);[ui.led_level(i,{level} if {mask}&(1<<i) else 0) for i in range(8)];").map_err(|_|err)?;
+            }
+        }
         let measure = self.2.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
         if measure {
             self.0
@@ -244,6 +269,7 @@ type Reading = Result<(Sample, Instant), &'static str>;
 mod capture;
 pub(super) use capture::Capture;
 pub(super) struct Panel {
+    signal: LampSignal,
     pub battery: crate::battery::Gauge,
     requests: mpsc::Sender<capture::Request>,
     lab: Arc<AtomicBool>,
@@ -256,6 +282,22 @@ pub(super) struct Panel {
     error: Option<&'static str>,
 }
 impl Panel {
+    pub fn shutdown(self) {
+        // Drain queued samples so the worker can restore the LEDs and close the port.
+        drop(self._stop);
+        let start = Instant::now();
+        while let Some(left) = Duration::from_millis(650).checked_sub(start.elapsed()) {
+            if self.rx.recv_timeout(left).is_err() {
+                break;
+            }
+        }
+    }
+    pub fn lights(&self, frame: Option<(u8, u8)>) {
+        self.signal.store(
+            frame.map_or(0, |(mask, level)| u16::from_le_bytes([mask, level])),
+            Ordering::Relaxed,
+        );
+    }
     #[cfg(test)]
     pub fn simulate_buttons(&mut self, buttons: [bool; 3]) {
         let s = self.values.sample.get_or_insert_with(Default::default);
@@ -282,12 +324,17 @@ impl Panel {
         let (requests, jobs) = mpsc::channel();
         let lab = Arc::new(AtomicBool::new(false));
         let enabled = lab.clone();
+        let signal = LampSignal::default();
+        let lamps = signal.clone();
         if !cfg!(test)
             && let Some(wake) = wake
         {
             std::thread::spawn(move || {
-                let mut port = Port::open();
+                let mut port = Port::open(lamps.clone());
                 loop {
+                    if matches!(cancel.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+                        break;
+                    }
                     if let Ok(job) = jobs.try_recv() {
                         capture::run(job, port.as_mut().map_err(|e| *e), &wake, &tx);
                     }
@@ -309,7 +356,7 @@ impl Panel {
                         ) {
                             break;
                         }
-                        port = Port::open();
+                        port = Port::open(lamps.clone());
                     } else {
                         std::thread::sleep(Duration::from_millis(15));
                     }
@@ -319,6 +366,7 @@ impl Panel {
         Self {
             battery: Default::default(),
             requests,
+            signal,
             lab,
             history: [0; 80],
             maximum: 0,
@@ -703,6 +751,7 @@ mod tests {
     fn unplug_clears_held_twin_and_reconnect_restores_it() {
         let (tx, rx) = mpsc::sync_channel(2);
         let mut p = Panel {
+            signal: Default::default(),
             battery: Default::default(),
             requests: mpsc::channel().0,
             lab: Default::default(),

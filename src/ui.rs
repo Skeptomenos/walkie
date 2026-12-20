@@ -32,7 +32,7 @@ fn hold_mic(s: &mut State, down: bool, tx: &mut rune::Tx) {
 fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [bool; 2]) -> El {
     let part =
         |x, y, w, h, radius, color| col().absolute(x, y).size(w, h).radius(radius).fill(color);
-    let control = s.desktop.page == 1;
+    let control = matches!(s.desktop.page, 1 | 5);
     let lang = s.desktop.language;
     let shell = rgb(0xece8e4);
     let metal = rgb(0x89898b);
@@ -215,7 +215,7 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
             },
         ));
     for (y, count, light) in [
-        (9., twin.fx, rgb(0xff741a)),
+        (9., twin.fx, rgb(0xff371a)),
         (36.5, twin.sample, Color::WHITE),
     ] {
         front = front.child(part(63., y - 1., 6., 22.5, 3., rgb(0x484849)).child(part(
@@ -233,6 +233,12 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
             } else {
                 j < count
             };
+            let brightness = if s.desktop.page == 5 && count & 128 != 0 {
+                let d = &s.desktop;
+                f32::from(d.lights.profiles[d.profile][d.lights.event].3) / 4.
+            } else {
+                1.
+            };
             front = front
                 .child(part(
                     62.5,
@@ -240,7 +246,7 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
                     7.,
                     7.,
                     3.5,
-                    light.alpha(if lit { 0.32 } else { 0. }),
+                    light.alpha(if lit { 0.32 * brightness } else { 0. }),
                 ))
                 .child(part(
                     63.9,
@@ -248,7 +254,11 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
                     4.2,
                     4.2,
                     2.1,
-                    if lit { light } else { rgb(0x505054) },
+                    if lit {
+                        light.alpha(brightness.sqrt())
+                    } else {
+                        rgb(0x505054)
+                    },
                 ));
         }
     }
@@ -265,6 +275,9 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
         .size(102., 121.)
         .child(mic.child(front).matched("fx-mic").matched_motion(flight));
     let caption_color = rgb(0x51534f);
+    if s.desktop.page == 5 {
+        return mic;
+    }
     let caption_size = 7.25;
     for (i, key) in s.desktop.keys().into_iter().enumerate() {
         let name = lang.text(controls::ACTIONS[key]);
@@ -715,6 +728,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         }
         4 => body.child(page_transition(settings(s), "settings-page")),
+        5 => body.child(page_transition(led_page(s, width), "led-page")),
         _ => body.child(page_transition(preview, "microphone-page")),
     };
     let display = match s.desktop.page {

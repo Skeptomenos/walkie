@@ -540,15 +540,13 @@ const MENU_MOTION: rune::Spring = rune::Spring::new(0.34, 0.);
 pub(super) fn tabs(s: &State) -> El {
     let mut tabs = row().w_full().gap(1.).fill(ink());
     for (i, name) in [
-        "Mikrofon",
-        "Control Center",
-        "Audio-Labor",
-        "Sensoren",
-        "Einstellungen",
-    ]
-    .iter()
-    .enumerate()
-    {
+        (0, "Mikrofon"),
+        (1, "Control Center"),
+        (5, "LEDs"),
+        (2, "Audio-Labor"),
+        (3, "Sensoren"),
+        (4, "Einstellungen"),
+    ] {
         tabs = tabs.child(
             button(s.desktop.language.text(name), i == s.desktop.page, |_| {})
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -904,6 +902,198 @@ pub(super) fn indicator_menu(s: &State, reduced: bool) -> El {
     menu
 }
 
+pub(super) fn led_page(s: &State, width: f32) -> El {
+    let d = &s.desktop;
+    let lang = d.language;
+    let l = &d.lights;
+    let profile = l.profiles[d.profile];
+    let (mode, mask, pace, level) = profile[l.event];
+    let mut preview = twin(s);
+    if let Some((bits, _)) = lights::frame(profile[l.event], d.preview_tick.wrapping_mul(34)) {
+        preview.fx = 128 | (bits & 15);
+        preview.sample = 128 | (bits >> 4);
+    }
+    let mut left = col()
+        .w(width * 0.43)
+        .gap(1.)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(label(lang.text("Vorschau"), 14., 600., ink()))
+                .child(space())
+                .child(
+                    button(
+                        lang.text(if l.paused { "Weiter" } else { "Pause" }),
+                        l.paused,
+                        |s| s.desktop.lights.paused ^= true,
+                    )
+                    .w(78.),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(if width < 700. { 134. } else { 166. })
+                .center()
+                .child(
+                    microphone(s, preview, accent(), [false, false]).scale(if width < 700. {
+                        1.
+                    } else {
+                        1.25
+                    }),
+                ),
+        );
+    for (i, event) in lights::EVENTS.iter().enumerate() {
+        let active = l.event == i;
+        let color = if active { Color::WHITE } else { ink() };
+        left = left.child(
+            row()
+                .key(format!("signal-{i}"))
+                .w_full()
+                .h(30.)
+                .items_center()
+                .gap(7.)
+                .role("button")
+                .label(lang.text(event).to_owned())
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut State| s.desktop.lights.event = i)
+                .fill(if active { ink() } else { paper() })
+                .child(
+                    col()
+                        .w(4.)
+                        .h(30.)
+                        .fill(if active { accent() } else { rgb(0xd0d1cf) }),
+                )
+                .child(label(lang.text(event), 13., 550., color))
+                .child(space())
+                .child(label(
+                    lang.text(lights::PATTERNS[profile[i].0 as usize]),
+                    12.,
+                    400.,
+                    color,
+                ))
+                .child(col().w(1.)),
+        );
+    }
+    let mut right = col().grow(1.).gap(5.).child(
+        row()
+            .w_full()
+            .items_center()
+            .child(label(lang.text("Muster"), 16., 600., ink()))
+            .child(space())
+            .child(
+                button(lang.text("Profil zurücksetzen"), false, |s| {
+                    s.edit_lights(|p, _| *p = lights::STANDARD)
+                })
+                .w(148.),
+            ),
+    );
+    for (r, chunk) in lights::PATTERNS.chunks(3).enumerate() {
+        let mut strip = row().w_full().gap(1.).fill(rgb(0xbcbeba));
+        for (c, name) in chunk.iter().enumerate() {
+            let i = (r * 3 + c) as u8;
+            strip = strip.child(
+                button(lang.text(name), mode == i, move |s| {
+                    s.edit_lights(|p, e| p[e].0 = i)
+                })
+                .key(format!("pattern-{i}"))
+                .w(1.)
+                .grow(1.),
+            );
+        }
+        right = right.child(strip);
+    }
+    right = right.child(line());
+    for (bank, name) in ["FX", "SAM"].iter().enumerate() {
+        let mut strip = row()
+            .w_full()
+            .items_center()
+            .gap(3.)
+            .child(label(name, 13., 600., ink()).w(50.));
+        for i in 0..4 {
+            let bit = 1 << (bank * 4 + i);
+            let selected = mask & bit != 0;
+            strip = strip.child(
+                button(&format!("{name} {}", i + 1), selected, move |s| {
+                    s.edit_lights(|p, e| {
+                        if p[e].1 != bit {
+                            p[e].1 ^= bit;
+                        }
+                        if matches!(p[e].0, 0 | 7) {
+                            p[e].1 = bit;
+                            p[e].0 = 1;
+                        }
+                    })
+                })
+                .key(format!("lamp-{bit}"))
+                .w(1.)
+                .grow(1.)
+                .child(col().w_full().h(3.).fill(if selected {
+                    if bank == 0 { accent() } else { Color::WHITE }
+                } else {
+                    rgb(0xcdcecb)
+                })),
+            );
+        }
+        right = right.child(strip);
+    }
+    right = right
+        .child(line())
+        .child(label(lang.text("Tempo"), 13., 600., ink()));
+    let mut speeds = row().w_full().gap(2.);
+    for (i, name) in ["Langsam", "Normal", "Schnell"].iter().enumerate() {
+        speeds = speeds.child(
+            button(lang.text(name), pace == i as u8, move |s| {
+                s.edit_lights(|p, e| p[e].2 = i as u8)
+            })
+            .w(1.)
+            .grow(1.),
+        );
+    }
+    right = right
+        .child(speeds)
+        .child(label(lang.text("Helligkeit"), 13., 600., ink()));
+    let mut levels = row().w_full().gap(2.);
+    for i in 1..=4 {
+        levels = levels.child(
+            button(&format!("{} %", i * 25), level == i, move |s| {
+                s.edit_lights(|p, e| p[e].3 = i)
+            })
+            .w(1.)
+            .grow(1.),
+        );
+    }
+    right = right.child(levels).child(
+        label(
+            lang.text(if l.failed {
+                "Profil konnte nicht gespeichert werden"
+            } else {
+                "Vorschau · Änderungen automatisch gespeichert"
+            }),
+            12.,
+            450.,
+            ink(),
+        )
+        .w_full()
+        .wrap(),
+    );
+    col()
+        .w_full()
+        .grow(1.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            row()
+                .w_full()
+                .padding(12.)
+                .gap(14.)
+                .child(left)
+                .child(col().w(1.).h(420.).fill(ink()))
+                .child(right),
+        )
+}
 pub(super) fn settings(s: &State) -> El {
     let lang = s.desktop.language;
     let mut languages = row()
@@ -946,29 +1136,6 @@ pub(super) fn settings(s: &State) -> El {
         .child(languages)
         .child(line())
         .child(styles)
-        .child(line())
-        .child(
-            ["Lauflicht", "Zurück", "Alle an", "Original"]
-                .iter()
-                .enumerate()
-                .fold(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .gap(2.)
-                        .child(label(lang.text("LED · Daueraufnahme"), 15., 550., ink()))
-                        .child(space()),
-                    |r, (i, name)| {
-                        r.child(
-                            button(lang.text(name), s.desktop.led == i as u8, move |s| {
-                                s.set_led(i as u8)
-                            })
-                            .key(format!("led-{i}"))
-                            .w(84.),
-                        )
-                    },
-                ),
-        )
         .child(line())
         .child(
             row()

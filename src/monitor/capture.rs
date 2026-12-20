@@ -25,7 +25,7 @@ pub(super) struct Request {
     cancel: Arc<AtomicBool>,
     transport: Arc<AtomicU8>,
     latch_mask: u8,
-    led: u8,
+    led: crate::lights::Profile,
 }
 
 impl Panel {
@@ -35,7 +35,7 @@ impl Panel {
         debug: bool,
         transport: Arc<AtomicU8>,
         latch_mask: u8,
-        led: u8,
+        led: crate::lights::Profile,
     ) -> Result<mpsc::Receiver<Capture>> {
         let (events, rx) = mpsc::channel();
         self.requests
@@ -204,6 +204,7 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
     let debug = job.debug;
     let mut trace = debug.then(|| Vec::with_capacity(2640));
     let started = std::time::SystemTime::now();
+    port.4 = u16::MAX;
     let mut link = Console(BufReader::new(&mut port.0));
     let latch = if job.transport.load(Ordering::Relaxed) == 1 {
         "True"
@@ -211,8 +212,10 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
         "False"
     };
     let command = format!(
-        "_walkie_lab['stream'](0,True,{latch},{},{})",
-        job.latch_mask, job.led
+        "_walkie_lab['stream'](0,True,{latch},{},({},{}),fx_pos,sam_pos)",
+        job.latch_mask,
+        crate::lights::reader(job.led[1]),
+        crate::lights::reader(job.led[2])
     );
     link.send(&command)?;
     let mut echo = vec![0; command.len() + 2];
@@ -305,7 +308,11 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 } else {
                     packet[12]
                 },
-                sample: packet[13] + 1,
+                sample: if packet[15] != 0 {
+                    128 | (packet[13] >> 4)
+                } else {
+                    packet[13] + 1
+                },
             };
             let peak = std::mem::take(&mut meter.window_peak);
             if job.events.send(Capture::Level(peak, twin)).is_ok() {
@@ -321,7 +328,7 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 packet[10].into(),
                 packet[11].into(),
                 packet[12].into(),
-                packet[13].into(),
+                (packet[13] & 15).into(),
             ]);
         }
         if !cancel.load(Ordering::Relaxed) {

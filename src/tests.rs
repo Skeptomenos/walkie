@@ -321,7 +321,7 @@ fn visible_but_unfocused_walkie_inserts_into_the_other_app() {
 #[test]
 fn background_grip_works_from_every_tab_and_refocusing_never_retargets() {
     FIELD.set(Some(7));
-    for tab in 0..5 {
+    for tab in 0..6 {
         let mut s = State::default();
         s.navigate(tab);
         background::window_focus(&mut s, false, &mut rune::Tx::default());
@@ -1110,8 +1110,39 @@ fn header_menus_share_the_row_above_the_tabs() {
     assert_eq!(click(535., 28.), (1, 0, 1));
     assert_eq!(click(535., 28.), (0, 0, 1));
     assert_eq!(click(648., 28.), (2, 0, 1));
-    assert_eq!(click(230., 115.), (0, 1, 1));
+    assert_eq!(click(180., 115.), (0, 1, 1));
     assert_eq!(click(75., 78.), (0, 0, 1));
+}
+
+#[test]
+fn led_preview_edits_only_the_active_profile_and_event() {
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.state.navigate(5);
+    rt.frame(0.);
+    for (x, y) in [
+        (100., 358.),
+        (440., 203.),
+        (450., 322.),
+        (685., 402.),
+        (690., 457.),
+    ] {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+    }
+    let profiles = rt.state.desktop.lights.profiles;
+    assert_eq!(profiles[0][1], (3, 18, 2, 4));
+    assert_eq!(profiles[0][2], lights::STANDARD[2]);
+    assert_eq!(profiles[1], lights::STANDARD);
+    assert!(matches!(rt.state.phase, Phase::Idle));
 }
 
 #[test]
@@ -1130,7 +1161,7 @@ fn live_lab_keeps_the_shared_display_dark_and_fades_in_gradually() {
     );
     rt.frame(0.);
     for (from, to) in [(0, 2), (2, 0), (0, 2), (2, 4), (4, 2)] {
-        let x = DEFAULT_SIZE.0 * (to as f32 + 0.5) / 5.;
+        let x = DEFAULT_SIZE.0 * ([0, 1, 3, 4, 5, 2][to] as f32 + 0.5) / 6.;
         rt.pointer_down(x, 80.);
         rt.pointer_up(x, 80.);
         let mut previous = 0.;
@@ -1183,18 +1214,19 @@ fn all_tab_directions_animate_and_allow_reversal() {
     rt.frame(0.);
     // Visit each directed pair once, then reverse twice before settling.
     for (i, tab) in [
-        1, 2, 3, 4, 0, 2, 4, 1, 3, 0, 3, 1, 4, 2, 0, 4, 3, 2, 1, 0, 1, 0, 1,
+        1, 2, 3, 4, 0, 2, 4, 1, 3, 0, 3, 1, 4, 2, 0, 4, 3, 2, 1, 0, 5, 1, 5, 2, 5, 3, 5, 4, 5, 0,
+        1, 0, 1,
     ]
     .into_iter()
     .enumerate()
     {
-        let x = DEFAULT_SIZE.0 * (tab as f32 + 0.5) / 5.;
+        let x = DEFAULT_SIZE.0 * ([0, 1, 3, 4, 5, 2][tab] as f32 + 0.5) / 6.;
         rt.pointer_down(x, 80.);
         rt.pointer_up(x, 80.);
         rt.frame(0.016);
         assert_eq!(rt.state.desktop.page, tab);
         assert!(rt.animating(), "missing transition to tab {tab}");
-        for _ in 0..if i < 20 { 12 } else { 2 } {
+        for _ in 0..if i < 30 { 12 } else { 2 } {
             rt.frame(0.05);
         }
     }

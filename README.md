@@ -4,7 +4,7 @@
 
 Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). Squeeze the EP-2350 grip, speak, then release to insert text at the cursor in a supported editor. [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. Audio and controls travel over one USB-C cable.
 
-**Preview 0.2.1.** Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session before speaking and keep the Microphone tab focused. Live session delivery and the global shortcut still need testing.
+**Preview 0.2.2.** Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session before speaking and keep the Microphone tab focused. Live session delivery and the global shortcut still need testing.
 
 <p align="center">
   <img src="docs/images/idle.png" width="46%" alt="Walkie in local mode, showing the FX-MIC and three controls">
@@ -16,7 +16,7 @@ Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anom
 
 ## Try your first recording
 
-**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.1), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
+**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.2), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
 ### Background dictation
 
@@ -47,7 +47,7 @@ In **Control Center**, choose a profile and gesture. Drag an action onto one of 
 
 The **Standard** profile uses these defaults:
 
-- **Orange:** press once for Return in the focused editor. This can send a message. Double-press to start the experimental continuous stream and double-press again to stop. Neither double-press sends. In Settings choose a forward or reverse LED chase, all four lights, or the original device behavior.
+- **Orange:** press once for Return in the focused editor. This can send a message. Double-press to start the experimental continuous stream and double-press again to stop. Neither double-press sends.
 
 **Hardware limitation under investigation:** On the tested EP-2350, both USB channels stayed at the idle noise floor with the grip released. The LED pattern confirms a running stream only. If the grip stays open and the peak never rises above 8 in the first two seconds, Walkie stops with a warning. Hold the grip throughout speech for reliable dictation.
 - **White:** remove the last verifiable Walkie insertion. If the editor or text has changed, Walkie may refuse the operation. It never issues a general Command-Z.
@@ -59,6 +59,12 @@ Single and double presses are distinguished over 280 ms. During recording, the *
 In **Audio Lab**, use **Test signal** to preview clipping. With a buffered USB take, choose **Last recording** and compare the original against adaptive or fixed gain (0–12 dB) using Hex A/B. Gain affects only the comparison. WAV export preserves the original.
 
 Hold the microphone icon beside the orange lever to dictate with Hex’s default input. Use the physical grip for USB audio. Click the battery icon to select Alkaline or NiMH. Walkie remembers the selection locally. Unknown shows the combined AAA voltage only. The bars and low-voltage warning are provisional estimates from unloaded readings on USB. Hover for voltage. Three consecutive critical readings trigger a warning. The thresholds have not been calibrated against battery discharge tests.
+
+### LEDs
+
+Select a profile, open **LEDs** and choose a state on the left. Pick a pattern, FX (red) and SAM (white) positions, speed and brightness. Changes save locally per profile. Pause freezes the illustrated preview. **Original** restores the device display; **Off** darkens both banks. Reset affects only the current profile's lights.
+
+Grip recording blinks red by default. Continuous recording inherits the old LED setting, or starts with a chase. The other signals cover readiness, transcription, confirmed insertion, missing USB audio and a recovery draft. The preview simulates the commanded pattern. On firmware 1.1.2 we verified independent control of all four white outputs and fractional brightness on SAM 1. FX 1 did not show a distinct PWM output; use FX 2–4 for critical cues. Physical order still needs visual confirmation.
 
 ### Build from source
 

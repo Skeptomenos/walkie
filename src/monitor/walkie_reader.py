@@ -53,7 +53,7 @@ def pack_four(samples: int, clock: int, slot: int, packet) -> int:
 def available_blocks(cursor: int, stamps: int, slot: int) -> int:
     return (((int(ptr32(cursor)[0])-stamps) >> 2)-slot) & 15
 
-def stream(limit, push=False, latched=False, latch_mask=0, led=3):
+def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_pos, sam_pos=sam_pos):
     base = 0x50000000
     def reg(addr):
         return struct.unpack('<I', uctypes.bytes_at(addr, 4))[0]
@@ -89,6 +89,12 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=3):
         released = False
         prior_keys = 0
         step = 0
+        previous = -1
+        next_light = 0
+        mask = 0
+        if push:
+            ui.led_control(1)
+            ui.leds(fx_pos,sam_pos)
         armed = True
         if not attach(table, select.channel):
             raise ValueError('phase')
@@ -111,15 +117,27 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=3):
                         latched = True
                     prior_keys = keys
                     pkt[14] = int(latched)
-                    if latched and led != 3 and (not lighting or sent % 70 == 0):
-                        if not lighting:
-                            lighting = True
+                    if led and previous != latched:
+                        previous = latched
+                        frames, pace, level = led[int(latched)]
+                        step = 0
+                        next_light = sent
+                        lighting = bool(frames)
+                        if lighting:
                             ui.led_control(0)
-                        mask = 15 if led == 2 else 1 << (step if led == 0 else 3-step)
-                        for lamp in range(4):
-                            ui.led_level(lamp, 255 if mask & (1 << lamp) else 0)
-                        pkt[15] = 128 | mask
-                        step = (step+1) & 3
+                        else:
+                            ui.led_control(1)
+                            ui.leds(fx_pos,sam_pos)
+                            pkt[15] = 0
+                    if lighting:
+                        if sent >= next_light:
+                            mask = frames[step]
+                            for lamp in range(8):
+                                ui.led_level(lamp, level if mask & (1 << lamp) else 0)
+                            step = (step+1) % len(frames)
+                            next_light = sent + pace*10
+                        pkt[15] = 128 | (mask & 15)
+                        pkt[13] = sam_pos | (mask & 240)
                     if pkt[10] < 25:
                         released = True
                         if not latched:

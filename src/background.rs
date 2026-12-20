@@ -210,6 +210,7 @@ impl Background {
                 desktop.last = text.to_owned();
                 match self.insert_transcript(destination, text) {
                     Ok(()) => {
+                        desktop.lights.flash(4);
                         message.clear();
                         self.close_indicator();
                         return;

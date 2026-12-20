@@ -7,6 +7,7 @@ mod controls;
 mod focus;
 mod indicator;
 mod language;
+mod lights;
 mod monitor;
 mod notch;
 mod paste;
@@ -259,7 +260,7 @@ impl State {
             self.debug,
             self.transport.clone(),
             self.desktop.latch_mask(),
-            self.desktop.led,
+            self.desktop.lights.profiles[self.desktop.profile],
         ) {
             Ok(events) => {
                 self.standby = Some(UsbSession {
@@ -369,6 +370,9 @@ impl State {
                         _ => "USB getrennt",
                     };
                     self.background.usb_error(self.desktop.language, reason);
+                    if reason == "Kein USB-Ton · Griff halten" {
+                        self.desktop.lights.flash(5);
+                    }
                     self.message = reason.into();
                     self.stop_usb();
                     return true;
@@ -652,7 +656,7 @@ impl State {
             self.desktop.menu = 0;
             return true;
         }
-        if matches!(self.desktop.page, 1 | 4) {
+        if matches!(self.desktop.page, 1 | 4 | 5) {
             if key == "esc" {
                 self.navigate(0);
             }
@@ -764,6 +768,7 @@ fn app() -> AppSpec<State> {
                 s.phase = Phase::Idle;
             }),
             ("settings", |s| s.desktop.page = 4),
+            ("leds", |s| s.desktop.page = 5),
             ("recovery", |s| {
                 s.background.recovery = "Der erste Satz.\nDer zweite Satz.".into();
                 s.message = focus::CHANGED.into();
@@ -817,7 +822,9 @@ fn app() -> AppSpec<State> {
         }),
         poll: Some(|s, now, tx| {
             background::poll(s, tx);
-            let preview = s.desktop.indicator_picker && s.desktop.page == 4;
+            s.update_lights(now);
+            let preview = s.desktop.indicator_picker && s.desktop.page == 4
+                || s.desktop.page == 5 && !s.desktop.lights.paused && !s.background.hidden;
             if preview {
                 s.desktop.preview_tick = (now / 0.034) as u32;
                 tx.wake_after_key(rune::WakeKey::new(73), std::time::Duration::from_millis(34));
@@ -954,6 +961,9 @@ fn main() {
             }),
             "quit" => handle.update(|s, tx| {
                 paste::poll(tx, true);
+                if let Some(panel) = &s.sensors {
+                    panel.lights(None);
+                }
                 // Give the RAM reader a chance to restore the mic before the
                 // process exits, including a grip racing the tray command.
                 let session = match &s.phase {
@@ -973,6 +983,9 @@ fn main() {
                             _ => {}
                         }
                     }
+                }
+                if let Some(panel) = s.sensors.take() {
+                    panel.shutdown();
                 }
                 tx.quit();
             }),
