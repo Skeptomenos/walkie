@@ -716,7 +716,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         2 => !s.lab_audio.playback_view && s.sensors.is_some(),
         _ => false,
     };
-    col()
+    let root = col()
         .key("walkie")
         .w_full()
         .h_full()
@@ -732,6 +732,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         })
         .on_window_focus(|s: &mut State, focused, _| {
             if !focused {
+                s.desktop.indicator_picker = false;
                 s.held.clear();
                 s.mouse_key = None;
                 if !s.background.active {
@@ -743,7 +744,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(header(s, width))
         .child(menu(s))
         .child(tabs(s))
-        .child(panel)
+        .child(panel);
+    if s.desktop.page == 4 && s.desktop.indicator_picker {
+        root.child(indicator_menu(s, cx.is_reduced_motion()))
+    } else {
+        root
+    }
 }
 
 // Keep the intersection of the transcript and live meter dark while their

@@ -35,6 +35,8 @@ pub struct Desktop {
     pub signal: bool,
     pub page: usize,
     pub menu: usize,
+    pub indicator_picker: bool,
+    pub preview_tick: u32,
     pub last: String,
     pub undo: Option<String>,
     pub test: bool,
@@ -173,6 +175,7 @@ impl State {
             return;
         }
         self.desktop.menu = 0;
+        self.desktop.indicator_picker = false;
         self.battery_menu = false;
         self.choosing = false;
         self.desktop.selected = None;

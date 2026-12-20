@@ -800,8 +800,13 @@ fn app() -> AppSpec<State> {
                 s.reload();
             }
         }),
-        poll: Some(|s, _, tx| {
+        poll: Some(|s, now, tx| {
             background::poll(s, tx);
+            let preview = s.desktop.indicator_picker && s.desktop.page == 4;
+            if preview {
+                s.desktop.preview_tick = (now / 0.034) as u32;
+                tx.wake_after_key(rune::WakeKey::new(73), std::time::Duration::from_millis(34));
+            }
             let usb_change = s.poll_usb();
             let sensors = s
                 .sensors
@@ -817,7 +822,8 @@ fn app() -> AppSpec<State> {
             let navigation = (s.desktop.page, s.desktop.menu);
             let navigating = navigation != s.last_navigation;
             s.last_navigation = navigation;
-            let sensor_change = s.sync_grip() || sensors || usb_change || lab_change || test_change;
+            let sensor_change =
+                s.sync_grip() || sensors || usb_change || lab_change || test_change || preview;
             if navigating {
                 tx.animated();
             } else if sensor_change {

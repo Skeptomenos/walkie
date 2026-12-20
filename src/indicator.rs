@@ -9,6 +9,14 @@ const PITCH: f32 = 3.;
 const WIDTH: f32 = 162.;
 
 impl Style {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Matrix => "Punktmatrix",
+            Self::Lab => "Audio-Labor",
+            Self::Wave => "Rote Welle",
+        }
+    }
+
     pub fn width(self) -> f32 {
         match self {
             Self::Lab => 208.,
@@ -190,6 +198,26 @@ fn mix(a: Color, b: Color, f: f32) -> Color {
         b: a.b + (b.b - a.b) * f,
         a: 1.,
     }
+}
+
+// Recreate one second of synthetic peaks so each option shows the same
+// syllables, including when the picker is first opened or motion is reduced.
+pub fn preview(style: Style, lang: Language, tick: u32) -> El {
+    let mut s = Indicator {
+        style,
+        lang,
+        mode: Mode::Recording,
+        open: 1.,
+        ..Default::default()
+    };
+    for i in 0..32 {
+        let t = (tick + i) as f32 * 0.034;
+        let envelope = (0.5 + 0.5 * (t * 12.).sin()).powi(3);
+        s.peak((6. + envelope * (3400. + 2800. * (t * 5.).cos())) as u16);
+        s.advance(0.034);
+    }
+    s.phase += tick as f32 * 0.272;
+    display(&s, false)
 }
 
 pub fn view(s: &Indicator, cx: &mut Cx<Indicator>) -> El {

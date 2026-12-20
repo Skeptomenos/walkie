@@ -1,5 +1,5 @@
-//! A single use, field-specific insertion. Never read AXValue, synthesize
-//! keystrokes or replace the clipboard. All AX calls stay on the UI thread.
+//! Field-specific insertion. Only OpenCode's whole-value editor needs a
+//! transient text snapshot. No synthetic keys or clipboard changes.
 use std::{ffi::c_void, ptr};
 
 pub const PERMISSION: &str = "Bedienungshilfen für Walkie erlauben";
@@ -24,6 +24,7 @@ unsafe extern "C" {
     fn AXUIElementIsAttributeSettable(element: Ref, name: Ref, writable: *mut u8) -> i32;
     fn AXUIElementSetAttributeValue(element: Ref, name: Ref, value: Ref) -> i32;
     fn AXValueGetTypeID() -> usize;
+    fn AXValueCreate(kind: u32, range: *const Range) -> Ref;
     fn AXValueGetValue(value: Ref, kind: u32, out: *mut Range) -> u8;
 }
 
@@ -38,6 +39,9 @@ unsafe extern "C" {
     fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
     fn CFRetain(value: Ref) -> Ref;
     fn CFNumberGetTypeID() -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFStringGetLength(value: Ref) -> isize;
+    fn CFStringGetCharacters(value: Ref, range: Range, buffer: *mut u16);
     fn CFNumberGetValue(value: Ref, kind: isize, out: *mut isize) -> u8;
     fn CFStringCreateWithBytes(
         allocator: Ref,
@@ -183,6 +187,31 @@ impl Element {
         }
         Ok(Self(value))
     }
+    fn snapshot(&self, count: isize) -> Result<Vec<u16>> {
+        let value = self.required("AXValue")?;
+        // SAFETY: check the type, then require a complete UTF-16 representation.
+        if !(1..=1_048_576).contains(&count)
+            || unsafe {
+                CFGetTypeID(value.0) != CFStringGetTypeID() || CFStringGetLength(value.0) != count
+            }
+        {
+            return Err(UNSUPPORTED);
+        }
+        let mut units = vec![0; count as usize];
+        // SAFETY: units contains exactly count UniChars.
+        unsafe {
+            CFStringGetCharacters(
+                value.0,
+                Range {
+                    location: 0,
+                    length: count,
+                },
+                units.as_mut_ptr(),
+            )
+        };
+        Ok(units)
+    }
+
     fn caret(&self) -> Result<Range> {
         let value = self.required("AXSelectedTextRange")?;
         let mut range = Range::default();
@@ -208,10 +237,38 @@ pub struct Field {
     write: Write,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 enum Write {
     Selection,
     EmptyValue,
+    Composer(Vec<u16>),
+}
+
+fn opencode(pid: i32) -> bool {
+    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|app| app.bundleIdentifier())
+        .is_some_and(|id| id.to_string() == "ai.opencode.desktop")
+}
+
+fn splice(units: &[u16], at: usize, text: &str) -> Result<(String, isize)> {
+    let (left, right) = units.split_at_checked(at).ok_or(UNSUPPORTED)?;
+    // Independent decoding also rejects a caret inside a surrogate pair.
+    let mut before = String::from_utf16(left).map_err(|_| UNSUPPORTED)?;
+    let after = String::from_utf16(right).map_err(|_| UNSUPPORTED)?;
+    if before.ends_with(|c: char| c.is_alphanumeric() || ".,!?;:".contains(c))
+        && text.starts_with(char::is_alphanumeric)
+    {
+        before.push(' ');
+    }
+    before.push_str(text);
+    if before.ends_with(|c: char| c.is_alphanumeric() || ".,!?;:".contains(c))
+        && after.starts_with(char::is_alphanumeric)
+    {
+        before.push(' ');
+    }
+    let cursor = before.encode_utf16().count() as isize;
+    before.push_str(&after);
+    Ok((before, cursor))
 }
 
 fn empty_value(caret: &Range, characters: isize) -> Result<Write> {
@@ -315,12 +372,20 @@ impl Field {
         }
         let window = field.element("AXWindow")?;
         let caret = field.caret()?;
-        // Rune editors expose a read-only selection and writable whole value.
-        // Never reconstruct or overwrite existing text, even at cursor zero.
+        // Preserve the empty-only policy outside OpenCode's editable combo box.
         let write = if field.writable("AXSelectedText")? {
             Write::Selection
         } else if field.writable("AXValue")? && field.writable("AXSelectedTextRange")? {
-            empty_value(&caret, field.characters()?)?
+            let count = field.characters()?;
+            if count > 0
+                && caret.location <= count
+                && opencode(pid)
+                && field.required("AXRole")? == Owned::string("AXComboBox")?
+            {
+                Write::Composer(field.snapshot(count)?)
+            } else {
+                empty_value(&caret, count)?
+            }
         } else {
             return Err(UNSUPPORTED);
         };
@@ -344,9 +409,13 @@ impl Field {
     pub fn insert(self, text: &str) -> Result<()> {
         let key = Owned::string(match self.write {
             Write::Selection => "AXSelectedText",
-            Write::EmptyValue => "AXValue",
+            Write::EmptyValue | Write::Composer(_) => "AXValue",
         })?;
-        let value = Owned::string(text)?;
+        let edit = match &self.write {
+            Write::Composer(units) => Some(splice(units, self.caret.location as usize, text)?),
+            _ => None,
+        };
+        let value = Owned::string(edit.as_ref().map_or(text, |(s, _)| s.as_str()))?;
         let length = text.encode_utf16().count() as isize;
         self.check()?;
         // SAFETY: target the original verified field, never an ambient keyboard
@@ -356,7 +425,8 @@ impl Field {
         }
         // A custom editor may publish its new accessibility tree on the next frame.
         // Only retry the read, never the write.
-        for delay in [0, 16, 32, 48] {
+        let mut moved = false;
+        for delay in [0, 16, 32, 48, 64] {
             if delay > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(delay));
             }
@@ -366,6 +436,54 @@ impl Field {
                     .caret()
                     .is_ok_and(|after| after.location - self.caret.location == length),
                 Write::EmptyValue => self.field.characters() == Ok(length),
+                Write::Composer(_) => {
+                    let Some((expected, cursor)) = &edit else {
+                        return Err(UNCONFIRMED);
+                    };
+                    let count = expected.encode_utf16().count() as isize;
+                    if self.field.characters() != Ok(count)
+                        || !self.field.required("AXValue").is_ok_and(|v| v == value)
+                    {
+                        continue;
+                    }
+                    let Ok(after) = self.field.caret() else {
+                        continue;
+                    };
+                    if after.location == *cursor {
+                        return Ok(());
+                    }
+                    if !moved && (after.location == count || after == self.caret) {
+                        let current = Self::capture().map_err(|_| UNCONFIRMED)?;
+                        if current.pid != self.pid
+                            || current.window != self.window
+                            || current.field != self.field
+                            || current.caret != after
+                            || !matches!(current.write,Write::Composer(ref v) if v.iter().copied().eq(expected.encode_utf16()))
+                        {
+                            return Err(UNCONFIRMED);
+                        }
+                        let target = Range {
+                            location: *cursor,
+                            length: 0,
+                        };
+                        let name = Owned::string("AXSelectedTextRange").map_err(|_| UNCONFIRMED)?;
+                        // SAFETY: kAXValueTypeCFRange copies the native range.
+                        let raw = unsafe { AXValueCreate(4, &target) };
+                        if raw.is_null() {
+                            return Err(UNCONFIRMED);
+                        }
+                        let range = Owned(raw);
+                        // SAFETY: only move the verified editor's caret, once.
+                        if unsafe {
+                            AXUIElementSetAttributeValue(self.field.raw(), name.0, range.0)
+                        } != 0
+                        {
+                            return Err(UNCONFIRMED);
+                        }
+                        moved = true;
+                    }
+                    false
+                }
             };
             if confirmed {
                 return Ok(());
@@ -380,10 +498,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn composer_preserves_both_sides_and_counts_utf16() {
+        let units: Vec<_> = "🎤 Hallo Welt".encode_utf16().collect();
+        assert_eq!(
+            splice(&units, 9, "schöne"),
+            Ok(("🎤 Hallo schöne Welt".into(), 16))
+        );
+        assert_eq!(
+            splice(&units, units.len(), "weiter"),
+            Ok(("🎤 Hallo Welt weiter".into(), 20))
+        );
+        assert_eq!(splice(&units, 1, "x"), Err(UNSUPPORTED));
+        assert_eq!(splice(&units, 99, "x"), Err(UNSUPPORTED));
+        assert!(Write::Composer(vec![1]) != Write::Composer(vec![2]));
+    }
+
+    #[test]
     fn whole_value_requires_an_empty_editor_and_caret() {
         let start = Range::default();
-        assert_eq!(empty_value(&start, 0), Ok(Write::EmptyValue));
-        assert_eq!(empty_value(&start, 7), Err(NOT_EMPTY));
+        assert!(empty_value(&start, 0) == Ok(Write::EmptyValue));
+        assert!(empty_value(&start, 7) == Err(NOT_EMPTY));
         assert!(
             empty_value(
                 &Range {

@@ -814,6 +814,75 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
     }
     col().w_full().grow(1.).child(stage).child(strip)
 }
+fn style_row(s: &State, style: crate::indicator::Style, tick: u32, trigger: bool) -> El {
+    let lang = s.desktop.language;
+    let name = lang.text(style.name());
+    let selected = s.background.style == style;
+    let mark = if trigger {
+        "⌄"
+    } else if selected {
+        "✓"
+    } else {
+        ""
+    };
+    row()
+        .size(372., 44.)
+        .items_center()
+        .px(12.)
+        .role(if trigger { "button" } else { "menuitem" })
+        .focusable(true)
+        .label(name)
+        .cursor(rune::Cursor::Pointer)
+        .fill(if trigger || selected {
+            rgb(0xe0e1de)
+        } else {
+            paper()
+        })
+        .hover_fill(rgb(0xd5d6d2))
+        .child(label(name, 13., 550., ink()))
+        .child(crate::indicator::preview(style, lang, tick).absolute(74., 8.))
+        .child(space())
+        .child(label(mark, 16., 600., ink()))
+}
+
+pub(super) fn indicator_menu(s: &State, reduced: bool) -> El {
+    use crate::indicator::Style;
+    let tick = if reduced { 0 } else { s.desktop.preview_tick };
+    let mut menu = col()
+        .key("indicator-menu")
+        .role("menu")
+        .label(s.desktop.language.text("Aufnahmeanzeige"))
+        .padding(1.)
+        .gap(1.)
+        .fill(ink())
+        .transition(rune::Transition::none())
+        .anchored_fit(
+            "indicator-selector",
+            rune::Side::Bottom,
+            rune::Align::End,
+            3.,
+        )
+        .modal(true, |s: &mut State| s.desktop.indicator_picker = false);
+    for (style, key) in [
+        (Style::Matrix, "indicator-matrix"),
+        (Style::Lab, "indicator-lab"),
+        (Style::Wave, "indicator-wave"),
+    ] {
+        menu = menu.child(style_row(s, style, tick, false).key(key).on_press(
+            move |s: &mut State, tx: &mut rune::Tx| {
+                tx.instant();
+                if style.save().is_ok() {
+                    s.background.style = style;
+                    s.desktop.indicator_picker = false;
+                } else {
+                    s.message = "Anzeige nicht gespeichert".into();
+                }
+            },
+        ));
+    }
+    menu
+}
+
 pub(super) fn settings(s: &State) -> El {
     let lang = s.desktop.language;
     let mut languages = row()
@@ -832,30 +901,17 @@ pub(super) fn settings(s: &State) -> El {
                 .w(90.),
         );
     }
-    use crate::indicator::Style;
-    let mut styles = row()
+    let styles = row()
         .w_full()
         .items_center()
         .gap(2.)
         .child(label(lang.text("Aufnahmeanzeige"), 15., 550., ink()))
-        .child(space());
-    for (style, name, key) in [
-        (Style::Matrix, "Punktmatrix", "indicator-matrix"),
-        (Style::Lab, "Audio-Labor", "indicator-lab"),
-        (Style::Wave, "Rote Welle", "indicator-wave"),
-    ] {
-        styles = styles.child(
-            button(lang.text(name), s.background.style == style, move |s| {
-                if style.save().is_ok() {
-                    s.background.style = style;
-                } else {
-                    s.message = "Anzeige nicht gespeichert".into();
-                }
-            })
-            .key(key)
-            .w(105.),
+        .child(space())
+        .child(
+            style_row(s, s.background.style, 0, true)
+                .key("indicator-selector")
+                .on_press(|s: &mut State| s.desktop.indicator_picker = true),
         );
-    }
     let mut sheet = col()
         .w_full()
         .grow(1.)
