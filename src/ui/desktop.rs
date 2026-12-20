@@ -541,20 +541,33 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
             ))
             .child(battery_control(s, ink())),
     );
-    stage = stage.child(info);
+    // Keep the twin in the same sibling slot throughout the disclosure.
+    let motion = rune::Spring::new(if s.battery_menu { 0.38 } else { 0.48 }, 0.);
+    let mut drawer = col().key("battery-drawer").w_full().h(0.).motion(motion);
     if s.battery_menu {
-        stage = stage.child(battery_options(s, ink()))
+        drawer = drawer.h(36.).center().child(battery_options(s, ink()));
     }
-    let extra = if s.battery_menu { 30. } else { 0. } + if s.desktop.menu != 0 { 34. } else { 0. };
-    let scale = ((w - 36.) / 329.)
+    stage = stage.child(info).child(drawer);
+    let extra = if s.desktop.menu != 0 { 34. } else { 0. };
+    let mut scale = ((w - 36.) / 329.)
         .min((h - 272. - extra) / 121.)
         .clamp(1., 2.8);
+    if s.battery_menu {
+        scale -= 36. / 121.;
+    }
     stage = stage.child(
         col()
+            .key("twin-stage")
+            .motion(motion)
             .center()
             .grow(1.)
             .w_full()
-            .child(microphone(s, twin(s), accent(), s.covers_off).scale(scale)),
+            .child(
+                microphone(s, twin(s), accent(), s.covers_off)
+                    .key("desktop-twin")
+                    .scale(scale)
+                    .motion(motion),
+            ),
     );
     let mut strip = col()
         .key("display")
