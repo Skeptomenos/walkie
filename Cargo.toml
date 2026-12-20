@@ -12,3 +12,4 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSString", "NSURL", "NSEnumerator"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }

@@ -545,6 +545,7 @@ pub(super) fn tabs(s: &State) -> El {
         (5, "LEDs"),
         (2, "Audio-Labor"),
         (3, "Sensoren"),
+        (6, "Verlauf"),
         (4, "Einstellungen"),
     ] {
         tabs = tabs.child(
@@ -568,6 +569,9 @@ pub(super) fn tabs(s: &State) -> El {
         .child(tabs)
         .child(col().h(1.))
 }
+mod history;
+pub(super) use history::history_page;
+
 pub(super) fn menu(s: &State) -> El {
     use rune::{AnimExt, Curve, Easing, Transition};
     // Keep the tab bar on one track, even when switching directly between menus.

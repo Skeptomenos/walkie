@@ -220,6 +220,9 @@ impl State {
         if n == self.desktop.page {
             return;
         }
+        self.history.stop();
+        self.history.confirm = None;
+        self.history.retention = None;
         if self.monitor {
             self.toggle_panel(self.lab())
         }

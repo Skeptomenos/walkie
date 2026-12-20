@@ -5,6 +5,7 @@ mod battery;
 mod controls;
 #[cfg_attr(test, allow(dead_code))]
 mod focus;
+mod history;
 mod indicator;
 mod language;
 mod lights;
@@ -53,6 +54,8 @@ impl Drop for UsbSession {
 }
 
 enum ResultEvent {
+    #[cfg(not(test))]
+    Archived(Box<history::Entry>, audio::Completed, bool),
     Interrupted,
     Usb(audio::Completed),
     Sessions(Result<Vec<Target>, String>),
@@ -94,6 +97,7 @@ impl Lab {
 
 #[derive(Default)]
 struct State {
+    history: history::History,
     tray: std::sync::Weak<rune::Tray>,
     app_handle: Option<rune::AppHandle<State>>,
     last_navigation: (usize, usize),
@@ -237,6 +241,8 @@ impl State {
     fn sync_grip(&mut self) -> bool {
         let external = self.background.external();
         if (!self.background.hidden && self.desktop.page == 1 && self.desktop.test)
+            || self.history.retry.is_some()
+            || self.background.replaying()
             || self.background.suspended()
             || (self.raw && (external || self.desktop.page != 0))
             || !matches!(self.phase, Phase::Idle | Phase::Draft(..))
@@ -266,9 +272,9 @@ impl State {
             std::sync::Arc::clone(&cancel),
             self.debug,
             self.transport.clone(),
-            self.desktop.latch_mask(),
             &self.desktop,
             self.raw,
+            self.history.root.clone().filter(|_| !self.raw),
         ) {
             Ok(events) => {
                 self.standby = Some(UsbSession {
@@ -298,6 +304,7 @@ impl State {
             Ok(monitor::Capture::Ready) => session.ready = true,
             Ok(monitor::Capture::Started) => {
                 session.active = true;
+                self.history.stop();
                 self.background.diagnostics = self.debug.then(Vec::new);
                 if !self.raw && self.background.has_external_target() {
                     self.refresh_permission();
@@ -351,6 +358,9 @@ impl State {
                     self.capture_twin = Some(twin);
                 }
                 Ok(monitor::Capture::Finished(Ok(take))) => {
+                    if take.history.review {
+                        self.background.hold_for_review();
+                    }
                     self.background.transcribing(self.desktop.language);
                     if self.raw {
                         self.lab_audio.clip = None;
@@ -366,7 +376,14 @@ impl State {
                     #[cfg(not(test))]
                     {
                         let raw = self.raw;
-                        self.work(move || ResultEvent::Usb(audio::process(take, raw)));
+                        let mut take = take;
+                        take.history.target = if self.background.in_progress() {
+                            self.background.target_name.clone()
+                        } else {
+                            "Walkie".into()
+                        };
+                        let root = self.history.root.clone();
+                        self.work(move || history::Entry::process(take, raw, root));
                     }
                     #[cfg(test)]
                     self.work(move || {
@@ -381,7 +398,19 @@ impl State {
                         Ok(monitor::Capture::Finished(Err(e))) => e,
                         _ => "USB getrennt",
                     };
-                    self.background.usb_error(self.desktop.language, reason);
+                    let before = self.history.rows.first().map(|e| e.id);
+                    self.history.reload();
+                    let recovered = self.history.rows.first().is_some_and(|e| {
+                        Some(e.id) != before && e.audio && e.status == "Unterbrochen"
+                    });
+                    self.background.usb_error(
+                        self.desktop.language,
+                        if recovered {
+                            "Aufnahme gerettet · Verlauf"
+                        } else {
+                            reason
+                        },
+                    );
                     if reason == "Kein USB-Ton · Griff halten" {
                         self.desktop.lights.flash(5);
                     }
@@ -424,6 +453,7 @@ impl State {
         }
     }
     fn hide_window(&mut self) {
+        self.history.stop();
         if self.background.hidden {
             return;
         }
@@ -503,7 +533,19 @@ impl State {
     }
 
     fn complete(&mut self, event: ResultEvent) {
+        #[cfg(not(test))]
+        let event = match event {
+            ResultEvent::Archived(entry, done, saved) => {
+                if !saved {
+                    self.history.note = "Verlauf · Speicher prüfen".into();
+                }
+                self.history.active = Some(*entry);
+                ResultEvent::Usb(done)
+            }
+            event => event,
+        };
         if matches!(event, ResultEvent::Interrupted) {
+            self.history.reload();
             self.background.cancel();
             self.message = "Vorgang unterbrochen".into();
             self.phase = match std::mem::take(&mut self.phase) {
@@ -545,6 +587,29 @@ impl State {
         } else {
             outcome
         };
+        let status = match outcome {
+            "recovery" => "Entwurf",
+            "local_draft" => "Lokal",
+            "inserted" => "Eingefügt",
+            _ => "Nicht transkribiert",
+        };
+        if let Some(entry) = &self.history.active {
+            if outcome == "local_draft" && entry.review {
+                self.message = history::REVIEW.into();
+            }
+            if outcome == "inserted" && entry.gaps > 0 {
+                self.background
+                    .notice(self.desktop.language, "USB-Lücke überbrückt");
+            }
+        }
+        self.history.finish(
+            status,
+            if matches!(outcome, "recovery" | "no_output") {
+                &self.message
+            } else {
+                ""
+            },
+        );
         if done.debug_failed
             || done.led_log.is_some_and(|file| {
                 !self
@@ -623,6 +688,11 @@ impl State {
         self.sync_grip();
     }
     fn finish_job(&mut self, event: ResultEvent) {
+        if let ResultEvent::Transcript(result) = &event
+            && matches!(self.phase, Phase::Transcribing(_))
+        {
+            self.history.native(result);
+        }
         self.phase = match (std::mem::take(&mut self.phase), event) {
             (Phase::Loading, ResultEvent::Sessions(result)) => {
                 self.message.clear();
@@ -666,12 +736,20 @@ impl State {
         if matches!(self.phase, Phase::Recording(..))
             && let Phase::Recording(target, recording) = std::mem::take(&mut self.phase)
         {
+            self.history.hex_duration = self
+                .history
+                .hex_started
+                .take()
+                .map_or(0., |start| start.elapsed().as_secs_f64());
             self.phase = Phase::Transcribing(target);
             self.work(move || ResultEvent::Transcript(recording.finish()));
         }
     }
 
     fn down(&mut self, event: &KeyEvent) -> bool {
+        if self.history.retry.is_some() || self.background.replaying() {
+            return false;
+        }
         if event.mods != Default::default() {
             return false;
         }
@@ -695,7 +773,7 @@ impl State {
             self.stop_usb();
             return true;
         }
-        if matches!(self.desktop.page, 1 | 4 | 5) {
+        if matches!(self.desktop.page, 1 | 4 | 5 | 6) {
             if key == "esc" {
                 self.navigate(0);
             }
@@ -763,7 +841,10 @@ impl State {
                     .unwrap_or_else(Target::preview);
                 self.message.clear();
                 match Recording::start() {
-                    Ok(r) => self.phase = Phase::Recording(target, r),
+                    Ok(r) => {
+                        self.history.hex_started = Some(std::time::Instant::now());
+                        self.phase = Phase::Recording(target, r)
+                    }
                     Err(e) => self.message = e,
                 }
             }
@@ -801,6 +882,15 @@ fn app() -> AppSpec<State> {
                 panel.battery.update(2678, battery::Kind::Unknown);
                 s.sensors = Some(panel);
                 s.phase = Phase::Idle;
+            }),
+            ("history-en", |s| {
+                s.desktop.page = 6;
+                s.desktop.language = Language::English;
+                s.history = history::History::demo();
+            }),
+            ("history", |s| {
+                s.desktop.page = 6;
+                s.history = history::History::demo();
             }),
             ("settings", |s| s.desktop.page = 4),
             ("leds", |s| s.desktop.page = 5),
@@ -840,6 +930,7 @@ fn app() -> AppSpec<State> {
             s.wake = Some(wake);
             if !cfg!(test) && !std::env::args().skip(1).any(|a| a.starts_with("--")) {
                 s.desktop.load();
+                s.history.open();
                 s.desktop.language = Language::load();
                 s.background.style = indicator::Style::load();
                 // An accessory app may launch behind another app without ever
@@ -857,6 +948,8 @@ fn app() -> AppSpec<State> {
         }),
         poll: Some(|s, now, tx| {
             background::poll(s, tx);
+            let idle = !s.history_busy();
+            let history_change = s.history.poll(tx, idle);
             let preview = s.desktop.indicator_picker && s.desktop.page == 4
                 || s.desktop.page == 5 && !s.desktop.lights.paused && !s.background.hidden;
             if preview {
@@ -876,8 +969,13 @@ fn app() -> AppSpec<State> {
             let navigation = (s.desktop.page, s.desktop.menu);
             let navigating = navigation != s.last_navigation;
             s.last_navigation = navigation;
-            let sensor_change =
-                s.sync_grip() || sensors || usb_change || lab_change || test_change || preview;
+            let sensor_change = s.sync_grip()
+                || sensors
+                || usb_change
+                || lab_change
+                || test_change
+                || preview
+                || history_change;
             if navigating {
                 tx.animated();
             } else if sensor_change {

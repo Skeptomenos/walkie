@@ -419,6 +419,20 @@ fn active_pid() -> Option<i32> {
         .map(|app| app.processIdentifier())
         .filter(|&pid| pid > 0)
 }
+pub fn front_name() -> String {
+    front_pid().map(app_name).unwrap_or_else(|| "Extern".into())
+}
+fn app_name(pid: i32) -> String {
+    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|a| a.bundleIdentifier())
+        .map(|v| match v.to_string().as_str() {
+            "ai.opencode.desktop" | "anomaly.opencode-rune" => "OpenCode".into(),
+            "com.t3tools.t3code" => "T3 Code".into(),
+            "com.google.Chrome" => "Chrome".into(),
+            other => other.rsplit('.').next().unwrap_or(other).to_owned(),
+        })
+        .unwrap_or_else(|| "Extern".into())
+}
 
 fn application(pid: i32) -> Result<Element> {
     // SAFETY: Create returns a retained object if the process exists.
@@ -734,6 +748,10 @@ impl Field {
 
     pub fn frontmost(&self) -> bool {
         front_pid() == Some(self.pid)
+    }
+
+    pub fn app_name(&self) -> String {
+        app_name(self.pid)
     }
 
     pub fn activate(&self) -> Result<()> {

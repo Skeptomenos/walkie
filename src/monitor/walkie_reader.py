@@ -5,7 +5,12 @@
 import micropython, rp2, uctypes, struct, time, sys
 # Reserve the aligned DMA ring's backing store before repeated REPL sensor
 # queries fragment the heap. The temporary namespace owns it until teardown.
-buffers = [bytearray(8191), bytearray(127), bytearray(15)]
+try:
+    buffers = [bytearray(16383), bytearray(255), bytearray(15)]
+    bits = 13
+except MemoryError:
+    buffers = [bytearray(8191), bytearray(127), bytearray(15)]
+    bits = 12
 
 @micropython.viper
 def restore(control: int):
@@ -24,7 +29,7 @@ def attach(table: int, channel: int) -> int:
             if (cursor >> 9) != (0x20008c00 >> 9):
                 return 0
             # Alternate the two source addresses. The destination wraps
-            # independently in a contiguous 4 KiB ring.
+            # independently in a contiguous power-of-two ring.
             addresses = ptr32(table)
             addresses[0] = 0x20008c00 + phase
             addresses[1] = 0x20008d00 - phase
@@ -50,8 +55,8 @@ def pack_four(samples: int, clock: int, slot: int, packet) -> int:
     return 1
 
 @micropython.viper
-def available_blocks(cursor: int, stamps: int, slot: int) -> int:
-    return (((int(ptr32(cursor)[0])-stamps) >> 2)-slot) & 15
+def available_blocks(cursor: int, stamps: int, slot: int, wrap: int) -> int:
+    return (((int(ptr32(cursor)[0])-stamps) >> 2)-slot) & wrap
 
 @micropython.viper
 def pwm_mask() -> int:
@@ -84,7 +89,8 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_p
     if reg(base+4) != 0x50200010 or reg(base) >> 9 != 0x20008c00 >> 9:
         raise ValueError('source')
     # Keep every allocation alive until all three DMA channels have stopped.
-    audio, stamps, table = [(uctypes.addressof(b)+a-1) & -a for b,a in zip(buffers,(4096,64,8))]
+    wrap = (1 << (bits-8))-1
+    audio, stamps, table = [(uctypes.addressof(b)+a-1) & -a for b,a in zip(buffers,(1<<bits,1<<(bits-6),8))]
     pkt = bytearray(288)
     pkt[:4] = b'WL01'
     channels = []
@@ -97,8 +103,8 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_p
             if ch.channel < 2:
                 raise ValueError('reserved')
         select, copy, tick = channels
-        tick.config(read=0x400b0028, write=stamps, count=1, ctrl=tick.pack_ctrl(inc_read=False, ring_sel=True, ring_size=6, irq_quiet=True), trigger=False)
-        copy.config(read=0x20008c00, write=audio, count=64, ctrl=copy.pack_ctrl(ring_sel=True, ring_size=12, chain_to=tick.channel, irq_quiet=True), trigger=False)
+        tick.config(read=0x400b0028, write=stamps, count=1, ctrl=tick.pack_ctrl(inc_read=False, ring_sel=True, ring_size=bits-6, irq_quiet=True), trigger=False)
+        copy.config(read=0x20008c00, write=audio, count=64, ctrl=copy.pack_ctrl(ring_sel=True, ring_size=bits, chain_to=tick.channel, irq_quiet=True), trigger=False)
         select.config(read=table, write=base+64*copy.channel+60, count=1, ctrl=select.pack_ctrl(inc_write=False, ring_size=3, irq_quiet=True), trigger=False)
         cursor = base+64*tick.channel+4
         send = sys.stdout.buffer.write
@@ -119,12 +125,12 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_p
         while not limit or sent < limit:
             if diff(ticks(), start) > 1000:
                 raise ValueError('deadline')
-            available = available_blocks(cursor, stamps, slot)
+            available = available_blocks(cursor, stamps, slot, wrap)
             if available < 4:
                 continue
             if not pack_four(audio, stamps, slot, pkt):
                 raise ValueError('overrun')
-            slot = (slot+4) & 15
+            slot = (slot+4) & wrap
             struct.pack_into('<I', pkt, 4, sent)
             if sent % 10 == 0:
                 start = ticks()
@@ -148,7 +154,7 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_p
                             ui.leds(fx_pos,sam_pos)
                             pkt[15] = 0
                     if lighting:
-                        if sent >= next_light:
+                        if sent >= next_light and available < 8:
                             mask = frames[step]
                             for lamp in range(8):
                                 ui.led_level(lamp, level if mask & (1 << lamp) else 0)

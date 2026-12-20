@@ -729,6 +729,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         4 => body.child(page_transition(settings(s), "settings-page")),
         5 => body.child(page_transition(led_page(s, width), "led-page")),
+        6 => body.child(page_transition(history_page(s, width), "history-page")),
         _ => body.child(page_transition(preview, "microphone-page")),
     };
     let display = match s.desktop.page {

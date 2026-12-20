@@ -118,7 +118,13 @@ After USB setup, squeeze past 30%, speak, and release fully. The first squeeze l
 
 USB takes have no fixed duration. Audio stays in RAM until Stop (about 405 MB per hour before optional lab and debug copies). Available memory limits recording time. Long takes are split for Hex near quiet passages without dropping samples. Transcription starts after Stop. USB inactivity and per-request Hex timeouts still guard against stalled devices or services. Exports exceeding the RIFF size field use RF64.
 
-Development builds pad up to two isolated 16-block timing gaps (~9.1 ms each) with silence for Hex only. Missing speech cannot be reconstructed. Other timing errors and packet sequence errors still block transcription. Debug JSON records the first 256 gap offsets in the original audio. Debug and RAW WAV files retain the received samples.
+Development builds pad short USB timing gaps (16 or 32 blocks) with silence for Hex only, up to 32 blocks or 0.2% of the take, whichever is greater. Larger gaps and sequence errors require manual review. Missing speech cannot be reconstructed.
+
+### History (development builds)
+
+Walkie keeps the last ten dictations in `~/Library/Application Support/Walkie/History`, including original USB audio, text, destination app and diagnostics. These files are local and unencrypted. Select **History** to listen, copy, transcribe again, insert into the displayed editor or delete a take. The optional age limit (1, 7 or 30 days) can remove entries sooner. DBG and RAW exports are independent.
+
+USB audio is checkpointed during recording. After interruption, the saved portion can be shorter than the take. Check the target before inserting again if delivery was uncertain. Restarting or transcribing again never sends text. Native Hex recordings provide text only.
 
 The first USB attempt streams a WAV in memory to the running Hex desktop API with segment timestamps, Cohere Transcribe 2 and German. Enable **Timestamps in API transcripts** in Hex Labs. This requires `/opt/homebrew/bin/node` (20.3+), the installed model and the Hex SDK. For local debug builds run `npm ci --prefix macos/hex --ignore-scripts`; packaging installs the pinned SDK into the app using npm. The helper starts on demand and is reused. If unavailable, Walkie uses the Hex CLI and its selected model. Gain retries also use the CLI. Each CLI attempt removes its private temporary WAV when Hex returns.
 

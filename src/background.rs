@@ -19,6 +19,10 @@ pub(super) struct Background {
     editor: focus::EditorWatch,
     remembered: Option<Result<Field, &'static str>>,
     using_memory: bool,
+    replay: Option<(u64, Field, Instant)>,
+    unavailable_since: Option<Instant>,
+    #[cfg(not(test))]
+    pub target_name: String,
     activation: Option<(Instant, audio::Completed)>,
     undo: Option<(Field, String)>,
     pub style: indicator::Style,
@@ -39,6 +43,53 @@ pub(super) struct Background {
 }
 
 impl Background {
+    pub fn replaying(&self) -> bool {
+        self.replay.is_some()
+    }
+    pub fn replay(&mut self, id: u64) -> Result<(), &'static str> {
+        if self.suspended() || self.in_progress() || self.replaying() {
+            return Err(focus::CHANGED);
+        }
+        let field = self
+            .remembered
+            .as_ref()
+            .ok_or(focus::UNSUPPORTED)?
+            .as_ref()
+            .map_err(|e| *e)?
+            .revalidate()?;
+        field.activate()?;
+        self.replay = Some((id, field, Instant::now() + Duration::from_millis(500)));
+        Ok(())
+    }
+    pub fn replay_label(&self) -> Option<String> {
+        let field = self.remembered.as_ref()?.as_ref().ok()?;
+        #[cfg(not(test))]
+        {
+            Some(field.app_name())
+        }
+        #[cfg(test)]
+        {
+            let _ = field;
+            Some("Fixture".into())
+        }
+    }
+    #[cfg(not(test))]
+    fn target_label(&self) -> String {
+        self.destination
+            .as_ref()
+            .and_then(|d| d.as_ref().ok())
+            .map(Field::app_name)
+            .unwrap_or_else(focus::front_name)
+    }
+    pub fn hold_for_review(&mut self) {
+        if self.in_progress() {
+            self.destination = Some(Err(crate::history::REVIEW));
+        }
+    }
+    pub fn notice(&mut self, lang: Language, reason: &'static str) {
+        self.show(lang, Mode::Notice(reason));
+        self.clear_at = Some(Instant::now() + Duration::from_secs(3));
+    }
     fn trace(&mut self, stage: &str, error: Option<&str>) {
         self.trace_field(stage, error, None);
     }
@@ -220,6 +271,7 @@ impl Background {
         self.remembered = Some(Field::capture());
     }
     pub fn begin(&mut self, lang: Language) {
+        self.unavailable_since = None;
         self.using_memory = !self.external();
         self.destination = if self.using_memory {
             self.remembered.as_ref().map(|saved| match saved {
@@ -229,6 +281,10 @@ impl Background {
         } else {
             Some(Field::capture())
         };
+        #[cfg(not(test))]
+        {
+            self.target_name = self.target_label();
+        }
         self.trace(
             "capture",
             self.destination
@@ -252,9 +308,26 @@ impl Background {
     }
 
     fn check_focus(&mut self) {
-        if let Some(Ok(field)) = &self.destination
-            && let Err(reason) = field.check()
-        {
+        if let Some(Ok(field)) = &self.destination {
+            let Err(reason) = field.check() else {
+                self.unavailable_since = None;
+                return;
+            };
+            // T3 may briefly omit its AX editor while refreshing. Only wait
+            // for the original object. Never substitute a different field.
+            if reason == focus::UNSUPPORTED && field.frontmost() {
+                if self.unavailable_since.is_none() {
+                    self.trace("field_unavailable", Some(reason));
+                }
+                if self
+                    .unavailable_since
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    < Duration::from_millis(400)
+                {
+                    return;
+                }
+            }
             self.trace("focus_check", Some(reason));
             self.destination = Some(Err(reason));
         }
@@ -305,7 +378,8 @@ impl Background {
                     Ok(()) => {
                         desktop.lights.flash(4);
                         message.clear();
-                        self.close_indicator();
+                        self.show(desktop.language, Mode::Notice("Transkript eingefügt"));
+                        self.clear_at = Some(Instant::now() + Duration::from_millis(850));
                         return;
                     }
                     Err(reason) => {
@@ -315,6 +389,7 @@ impl Background {
                         self.recovery.push_str(text);
                         *message = reason.into();
                         match reason {
+                            crate::history::REVIEW => crate::history::REVIEW,
                             focus::PERMISSION => "Entwurf · Zugriff fehlt",
                             focus::CHANGED => "Entwurf · Fokus gewechselt",
                             focus::UNSUPPORTED => "Entwurf · Feld nicht unterstützt",
@@ -330,7 +405,12 @@ impl Background {
                 match message.as_str() {
                     "USB-Aussetzer · bitte wiederholen" => "USB-Aussetzer · bitte wiederholen",
                     "Zu kurz oder stumm · Regler prüfen" => "Zu kurz oder stumm · Regler prüfen",
-                    _ => "Fehler · Walkie öffnen",
+                    "Bitte Hex starten" | "Hex konnte nicht gestartet werden" => {
+                        "Bitte Hex starten"
+                    }
+                    m if m.contains("Hex") => "Hex nicht erreichbar · Verlauf",
+                    m if m.starts_with("Keine Sprache") => "Keine Sprache erkannt",
+                    _ => "Hex-Fehler · Verlauf prüfen",
                 }
             }
             _ => {
@@ -449,6 +529,41 @@ fn stop_shortcut(s: &mut State) {
 
 pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
     crate::paste::poll(tx, false);
+    if let Some((_, field, deadline)) = &s.background.replay {
+        if !s.background.suspended() && !field.frontmost() && Instant::now() < *deadline {
+            tx.wake_after(Duration::from_millis(16));
+        } else if let Some((id, field, _)) = s.background.replay.take() {
+            if let Some(mut e) = s.history.rows.iter().find(|e| e.id == id).cloned() {
+                let result = if s.background.suspended() || !field.frontmost() {
+                    Err(focus::CHANGED)
+                } else {
+                    s.background.using_memory = true;
+                    let result = s.background.insert_transcript(Ok(field), &e.text);
+                    s.background.using_memory = false;
+                    result
+                };
+                let note = match result {
+                    Ok(()) => {
+                        s.desktop.last = e.text.clone();
+                        s.desktop.lights.flash(4);
+                        e.status = "Eingefügt".into();
+                        e.error.clear();
+                        "Transkript eingefügt"
+                    }
+                    Err(reason) => {
+                        e.error = reason.into();
+                        e.status = "Entwurf".into();
+                        reason
+                    }
+                };
+                s.history.note = note.into();
+                s.history.commit(e);
+                s.background.show(s.desktop.language, Mode::Notice(note));
+                s.background.clear_at = Some(Instant::now() + Duration::from_secs(2));
+            }
+            tx.instant();
+        }
+    }
     if let Some((deadline, _)) = &s.background.activation {
         if Instant::now() < *deadline
             && matches!(&s.background.destination,Some(Ok(f)) if !f.frontmost())

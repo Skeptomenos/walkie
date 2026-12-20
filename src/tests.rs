@@ -405,6 +405,39 @@ fn remembered_destination_cannot_follow_a_changed_field() {
 }
 
 #[test]
+fn history_replay_validates_once_and_never_retries_an_uncertain_write() {
+    for (changed, uncertain) in [(true, false), (false, true), (false, false)] {
+        let mut s = State {
+            history: history::History::demo(),
+            ..Default::default()
+        };
+        let text = s.history.rows[0].text.clone();
+        FIELD.set(Some(7));
+        s.background.remember_fixture();
+        s.history_action(history::Action::Insert);
+        assert!(s.background.replaying());
+        if changed {
+            FIELD.set(Some(9));
+        }
+        MISSING_RECEIPT.set(uncertain);
+        for _ in 0..3 {
+            background::poll(&mut s, &mut rune::Tx::default());
+        }
+        assert!(!s.background.replaying());
+        let writes = INSERTIONS.take();
+        if changed {
+            assert!(writes.is_empty());
+        } else {
+            assert_eq!(writes, [text]);
+        }
+        assert_eq!(
+            s.history.note == "Transkript eingefügt",
+            !changed && !uncertain
+        );
+    }
+}
+
+#[test]
 fn activation_defers_the_write_and_rechecks_before_inserting() {
     for changed in [false, true] {
         let mut s = State::default();
@@ -454,7 +487,7 @@ fn clicking_the_transcript_selects_local_dictation() {
 #[test]
 fn background_grip_works_from_every_tab_and_refocusing_never_retargets() {
     FIELD.set(Some(7));
-    for tab in 0..6 {
+    for tab in 0..7 {
         let mut s = State::default();
         s.navigate(tab);
         background::window_focus(&mut s, false, &mut rune::Tx::default());
@@ -1348,7 +1381,7 @@ fn live_lab_keeps_the_shared_display_dark_and_fades_in_gradually() {
     );
     rt.frame(0.);
     for (from, to) in [(0, 2), (2, 0), (0, 2), (2, 4), (4, 2)] {
-        let x = DEFAULT_SIZE.0 * ([0, 1, 3, 4, 5, 2][to] as f32 + 0.5) / 6.;
+        let x = DEFAULT_SIZE.0 * ([0, 1, 3, 4, 6, 2, 5][to] as f32 + 0.5) / 7.;
         rt.pointer_down(x, 80.);
         rt.pointer_up(x, 80.);
         let mut previous = 0.;
@@ -1402,12 +1435,12 @@ fn all_tab_directions_animate_and_allow_reversal() {
     // Visit each directed pair once, then reverse twice before settling.
     for (i, tab) in [
         1, 2, 3, 4, 0, 2, 4, 1, 3, 0, 3, 1, 4, 2, 0, 4, 3, 2, 1, 0, 5, 1, 5, 2, 5, 3, 5, 4, 5, 0,
-        1, 0, 1,
+        6, 1, 6, 2, 6, 3, 6, 4, 6, 5, 6, 0, 1, 0, 1,
     ]
     .into_iter()
     .enumerate()
     {
-        let x = DEFAULT_SIZE.0 * ([0, 1, 3, 4, 5, 2][tab] as f32 + 0.5) / 6.;
+        let x = DEFAULT_SIZE.0 * ([0, 1, 3, 4, 6, 2, 5][tab] as f32 + 0.5) / 7.;
         rt.pointer_down(x, 80.);
         rt.pointer_up(x, 80.);
         rt.frame(0.016);
@@ -1545,8 +1578,8 @@ fn drag_to_bind_in_one_profile_and_restore() {
         },
     );
     rt.frame(0.);
-    rt.pointer_down(225., 80.);
-    rt.pointer_up(225., 80.);
+    rt.pointer_down(165., 80.);
+    rt.pointer_up(165., 80.);
     for _ in 0..40 {
         rt.frame(0.016);
     }

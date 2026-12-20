@@ -20,6 +20,7 @@ pub(crate) enum Capture {
     Finished(Result<crate::audio::Take>),
 }
 pub(super) struct Request {
+    history: Option<std::path::PathBuf>,
     lab: Arc<AtomicBool>,
     debug: bool,
     events: mpsc::Sender<Capture>,
@@ -37,19 +38,20 @@ impl Panel {
         cancel: Arc<AtomicBool>,
         debug: bool,
         transport: Arc<AtomicU8>,
-        latch_mask: u8,
         desktop: &crate::controls::Desktop,
         raw: bool,
+        history: Option<std::path::PathBuf>,
     ) -> Result<mpsc::Receiver<Capture>> {
         let (events, rx) = mpsc::channel();
         self.requests
             .send(Request {
+                history,
                 lab: self.lab.clone(),
                 events,
                 cancel,
                 debug,
                 transport,
-                latch_mask,
+                latch_mask: desktop.latch_mask(),
                 led: desktop.lights.profiles[desktop.profile],
                 profile: desktop.profile,
                 raw,
@@ -176,12 +178,15 @@ fn idle_floor_only_stops_a_silent_open_grip() {
 }
 
 fn rejection(meter: &Meter) -> Option<&'static str> {
-    // A single missed DMA ring is 16 blocks (~9.1 ms). Never interpolate
-    // packet loss, backwards timestamps or an unbounded series of gaps.
+    // At most two short rings or 0.2% of recorded audio, whichever is
+    // greater. Larger losses go to review, never straight into an editor.
     if meter.sequence_errors != 0
-        || meter.timing_errors > 2
+        || meter.missing_blocks > (u64::from(meter.packets) * 4 / 500).max(32)
         || meter.timing_errors as usize != meter.gaps.len()
-        || meter.gaps.iter().any(|&(_, lost, _)| lost != 16)
+        || meter
+            .gaps
+            .iter()
+            .any(|&(_, lost, _)| !matches!(lost, 16 | 32))
     {
         Some("USB-Aussetzer · bitte wiederholen")
     } else if meter.seconds() < 0.25 || meter.peak <= 10 || meter.rms_db().is_none() {
@@ -218,11 +223,14 @@ fn beyond_one_minute_survives_but_gaps_still_fail() {
     meter.sequence_errors = 1;
     assert!(rejection(&meter).is_some());
     meter.sequence_errors = 0;
-    meter.gaps[1].1 = 32;
+    meter.gaps[1].1 = 33;
     assert!(rejection(&meter).is_some());
     meter.gaps[1].1 = 16;
     meter.gaps.push((768, 16, 9671));
     meter.timing_errors = 3;
+    meter.missing_blocks = 48;
+    assert_eq!(rejection(&meter), None);
+    meter.packets = 3000;
     assert!(rejection(&meter).is_some());
 }
 
@@ -231,6 +239,7 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
     let debug = job.debug;
     let mut trace = debug.then(|| Vec::with_capacity(2640));
     let started = std::time::SystemTime::now();
+    let mut checkpoint = crate::history::Checkpoint::start(job.history.clone());
     if let Ok(mut log) = port.3.journal.lock() {
         log.start(debug);
     }
@@ -274,12 +283,19 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 return Err("USB-Abschluss nicht bestätigt");
             }
             if cancel.load(Ordering::Relaxed) {
+                checkpoint.discard(job.history.as_deref());
                 return Err("Abgebrochen");
             }
             if silent {
+                checkpoint.discard(job.history.as_deref());
                 return Err(NO_INPUT);
             }
+            checkpoint.push(&pcm, true);
             let rejected = rejection(&meter);
+            let review = rejected == Some("USB-Aussetzer · bitte wiederholen")
+                && meter.seconds() >= 0.25
+                && meter.peak > 10
+                && !job.raw;
             let metadata=trace.map(|samples|serde_json::json!({
                 "started_unix_ms":started.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
                 "device":"EP-2350","firmware":"1.1.2","reader":"WL01","rate_hz":crate::usb_meter::RATE,
@@ -292,9 +308,18 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 "led_rules":crate::lights::rules(job.led),
                 "led_readback":"PWM enable bits, not optical. Bit 0 = lamp 1. FX 1 unknown; FX valid mask 14, SAM valid mask 15. Commands ignored when manual=0.",
                 "trace_columns":["sample_offset","trim_adc","grip_0_255","keys_mask","fx_at_setup_plus_one","sample_at_setup","continuous","manual","fx_command","sam_command","brightness_pct","fx_pwm_on","sam_pwm_on"],
-                "trace":samples,"trim_endpoints":[11,4089],"rejected":rejected
+                "trace":samples,"trim_endpoints":[11,4089],"rejected":rejected,"review_only":review
             }));
             return Ok(crate::audio::Take {
+                history: Box::new(crate::history::Entry {
+                    review,
+                    id: checkpoint.id,
+                    peak: meter.peak,
+                    clipped: meter.clipped,
+                    gaps: meter.timing_errors.saturating_add(meter.sequence_errors),
+                    trim: super::trim_percent(meter.trim),
+                    ..Default::default()
+                }),
                 trim: super::trim_percent(meter.trim),
                 pcm,
                 gaps: meter.gaps,
@@ -383,6 +408,7 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
             for block in packet[16..].as_chunks::<68>().0 {
                 pcm.extend_from_slice(&block[4..]);
             }
+            checkpoint.push(&pcm, false);
         }
     }
 }

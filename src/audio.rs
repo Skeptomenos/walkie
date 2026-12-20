@@ -6,6 +6,7 @@ pub mod lab;
 
 #[derive(Default)]
 pub(crate) struct Take {
+    pub history: Box<crate::history::Entry>,
     pub trim: u8,
     pub pcm: Vec<u8>,
     pub gaps: Vec<(u64, u64, u32)>,
@@ -169,7 +170,7 @@ pub fn process(mut take: Take, raw: bool) -> Completed {
 }
 
 // A RIFF length is only 32 bits. Use RF64 for long RAW and debug exports.
-fn file_header(bytes: u64) -> Vec<u8> {
+pub(crate) fn file_header(bytes: u64) -> Vec<u8> {
     if bytes <= u64::from(u32::MAX) - 36 {
         return wav_header(bytes as u32);
     }
@@ -400,7 +401,11 @@ fn segments(mut pcm: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-fn dictate(pcm: &[u8], trim: u8, debug: Option<&mut serde_json::Value>) -> Result<String, String> {
+pub(crate) fn dictate(
+    pcm: &[u8],
+    trim: u8,
+    debug: Option<&mut serde_json::Value>,
+) -> Result<String, String> {
     if pcm.len() <= HEX_BYTES {
         return dictate_with(pcm, trim, debug, direct, usb_transcript);
     }
