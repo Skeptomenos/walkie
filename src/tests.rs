@@ -256,6 +256,32 @@ fn release_grip(s: &mut State, tx: mpsc::Sender<monitor::Capture>) {
 }
 
 #[test]
+fn standby_error_is_not_a_permanent_lockout() {
+    let mut s = State {
+        sensors: Some(monitor::Panel::demo()),
+        ..Default::default()
+    };
+    let (tx, events) = mpsc::channel();
+    s.standby = Some(UsbSession {
+        events,
+        cancel: Default::default(),
+        ready: true,
+        active: false,
+    });
+    tx.send(monitor::Capture::Finished(Err("Keine USB-Antwort")))
+        .unwrap();
+    assert!(s.sync_grip());
+    assert!(s.standby.is_none());
+    assert!(!s.sync_grip());
+    s.usb_retry_at = Some(std::time::Instant::now());
+    // The fixture panel has no hardware worker, so request will fail. The
+    // new error shows the request ran again without a window or USB reset.
+    assert!(s.sync_grip());
+    assert_eq!(s.message, "USB nicht verfügbar");
+    assert!(matches!(s.phase, Phase::Idle));
+}
+
+#[test]
 fn interrupted_usb_reports_failure_and_preserves_draft() {
     let mut s = State {
         phase: Phase::Draft(Target::preview(), "Earlier".into()),

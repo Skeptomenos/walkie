@@ -89,7 +89,10 @@ impl Console<'_> {
         Ok(())
     }
     fn prompt(&mut self) -> Result<String> {
-        let mut reply = Vec::new();
+        self.read_prompt(&[])
+    }
+    fn read_prompt(&mut self, prefix: &[u8]) -> Result<String> {
+        let mut reply = prefix.to_vec();
         while reply.len() < 16384 {
             let mut b = [0];
             self.take(&mut b)?;
@@ -97,7 +100,7 @@ impl Console<'_> {
             if reply.ends_with(b">>> ") {
                 let text = String::from_utf8(reply).map_err(|_| "USB-Datenfehler")?;
                 if text.contains("Traceback") || text.contains("SyntaxError:") {
-                    return Err("Reader vom Mikrofon abgelehnt");
+                    return Err(reader_error(&text));
                 }
                 return Ok(text);
             }
@@ -108,6 +111,38 @@ impl Console<'_> {
         self.send(cmd)?;
         self.prompt()
     }
+}
+
+fn reader_error(text: &str) -> &'static str {
+    // Only surface known diagnostics. Console output can contain binary data
+    // or echoed commands and should never reach the user or a log verbatim.
+    match text.trim_end_matches(">>> ").lines().last() {
+        Some("ValueError: overrun") => "USB-Puffer voll · erneut drücken",
+        Some("ValueError: deadline") => "Keine USB-Antwort",
+        Some("ValueError: short write") => "USB-Schreibfehler",
+        Some("ValueError: phase") => "USB-Start nicht bestätigt",
+        Some("ValueError: control" | "ValueError: source" | "ValueError: reserved") => {
+            "USB-Reader belegt · neu verbinden"
+        }
+        _ if text.contains("MemoryError:") => "Mikrofon-Speicher voll · neu verbinden",
+        _ => "Reader vom Mikrofon abgelehnt",
+    }
+}
+
+#[test]
+fn classify_reader_failures_without_echoing_input() {
+    assert_eq!(
+        reader_error("Traceback\r\nValueError: overrun\r\n>>> "),
+        "USB-Puffer voll · erneut drücken"
+    );
+    assert_eq!(
+        reader_error("Traceback\r\nMemoryError: allocation failed\r\n>>> "),
+        "Mikrofon-Speicher voll · neu verbinden"
+    );
+    assert_eq!(
+        reader_error("Traceback\r\nprivate payload\r\n>>> "),
+        "Reader vom Mikrofon abgelehnt"
+    );
 }
 
 const NO_INPUT: &str = "Kein USB-Ton · Griff halten";
@@ -229,7 +264,11 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
             });
         }
         if &packet[..4] != b"WL01" {
-            let _ = link.prompt();
+            if let Err(e) = link.read_prompt(&packet[..4])
+                && e != "Reader vom Mikrofon abgelehnt"
+            {
+                return Err(e);
+            }
             return Err("USB-Stream unterbrochen");
         }
         link.take(&mut packet[4..])?;

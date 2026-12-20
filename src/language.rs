@@ -269,6 +269,8 @@ impl Language {
             "USB-Abschluss nicht bestätigt" => "USB completion unconfirmed",
             "Abgebrochen" => "Canceled",
             "USB-Stream unterbrochen" => "USB stream interrupted",
+            "USB-Puffer voll · erneut drücken" => "USB overrun · Squeeze again",
+            "Mikrofon-Speicher voll · neu verbinden" => "Mic memory full · Reconnect",
             "Ungültiges Audiopaket" => "Invalid audio packet",
             "USB-Limit überschritten" => "USB limit exceeded",
             "USB-Reader belegt · neu verbinden" => "USB reader busy · Reconnect",

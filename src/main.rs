@@ -108,7 +108,7 @@ struct State {
     transport: std::sync::Arc<std::sync::atomic::AtomicU8>,
     continuous_slot: Option<usize>,
     continuous_double: bool,
-    usb_blocked: bool,
+    usb_retry_at: Option<std::time::Instant>,
     previous_draft: Option<String>,
     sessions: Vec<Target>,
     index: usize,
@@ -239,12 +239,16 @@ impl State {
             return self.poll_standby();
         }
         let Some(panel) = self.sensors.as_ref().filter(|p| p.twin().is_some()) else {
-            self.usb_blocked = false;
+            self.usb_retry_at = None;
             return false;
         };
-        if self.usb_blocked {
+        if self
+            .usb_retry_at
+            .is_some_and(|at| std::time::Instant::now() < at)
+        {
             return false;
         }
+        self.usb_retry_at = None;
         let cancel = std::sync::Arc::default();
         self.transport = Default::default();
         self.continuous_slot = None;
@@ -265,11 +269,16 @@ impl State {
                 });
             }
             Err(e) => {
-                self.usb_blocked = true;
+                self.defer_usb_retry();
                 self.message = e.into();
             }
         }
         true
+    }
+    fn defer_usb_retry(&mut self) {
+        // Standby still receives sensor wakes. Re-arm only after a fresh
+        // released-grip sample in capture::run, never replay the failed take.
+        self.usb_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
     }
     fn poll_standby(&mut self) -> bool {
         let Some(session) = self.standby.as_mut() else {
@@ -304,7 +313,7 @@ impl State {
             Err(mpsc::TryRecvError::Empty) => return false,
             other => {
                 self.standby = None;
-                self.usb_blocked = true;
+                self.defer_usb_retry();
                 self.message = match other {
                     Ok(monitor::Capture::Finished(Err(e))) => e.into(),
                     _ => "USB getrennt".into(),
@@ -407,7 +416,7 @@ impl State {
             self.standby = None;
         }
         self.debug = false;
-        self.usb_blocked = false;
+        self.usb_retry_at = None;
         self.stop_usb();
         self.navigate(0);
         self.held.clear();

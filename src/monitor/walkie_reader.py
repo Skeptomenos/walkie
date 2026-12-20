@@ -3,6 +3,9 @@
 # RP2350 DMA register aliases: pico-sdk hardware_regs/include/hardware/regs/dma.h.
 # Output ring geometry and sample rate: FX-USB docs/how-it-works.md.
 import micropython, rp2, uctypes, struct, time, sys
+# Reserve the aligned DMA ring's backing store before repeated REPL sensor
+# queries fragment the heap. The temporary namespace owns it until teardown.
+buffers = [bytearray(8191), bytearray(127), bytearray(15)]
 
 @micropython.viper
 def restore(control: int):
@@ -60,7 +63,6 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=3):
     if reg(base+4) != 0x50200010 or reg(base) >> 9 != 0x20008c00 >> 9:
         raise ValueError('source')
     # Keep every allocation alive until all three DMA channels have stopped.
-    buffers = [bytearray(8191), bytearray(127), bytearray(15)]
     audio, stamps, table = [(uctypes.addressof(b)+a-1) & -a for b,a in zip(buffers,(4096,64,8))]
     pkt = bytearray(288)
     pkt[:4] = b'WL01'
