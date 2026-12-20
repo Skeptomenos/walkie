@@ -4,7 +4,7 @@
 
 Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). Squeeze the EP-2350 grip, speak, then release to insert text at the cursor in a supported editor. [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. Audio and controls travel over one USB-C cable.
 
-**Preview 0.2.2.** Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session and click the transcript area on the Microphone tab before speaking. Live session delivery and the global shortcut still need testing.
+**Preview 0.2.3.** Walkie keeps the last ten dictations on your Mac, including original USB audio. See [History](#history) for retention and deletion. Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session and click the transcript area on the Microphone tab before speaking. Live session delivery and the global shortcut still need testing.
 
 <p align="center">
   <img src="docs/images/idle.png" width="46%" alt="Walkie in local mode, showing the FX-MIC and three controls">
@@ -16,11 +16,11 @@ Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anom
 
 ## Try your first recording
 
-**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.2-build.6), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
+**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.3), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
 ### Background dictation
 
-**0.2.2 build 6:** Grip dictation works across all six Walkie tabs in Text mode. When Walkie gains focus it remembers the last supported editor and caret observed through macOS Accessibility. Changing tabs or settings keeps that destination. After transcription, Walkie brings the editor forward and checks the window, field, cursor and a temporary in-memory fingerprint of the text before inserting. If validation fails, check **Microphone → Background draft**. Click the transcript area to append locally instead. The Control Center test field isolates gestures and pauses grip dictation. RAW remains local to Microphone.
+Grip dictation works across all seven Walkie tabs in Text mode. When Walkie gains focus it remembers the last supported editor and caret observed through macOS Accessibility. Changing tabs or settings keeps that destination. After transcription, Walkie brings the editor forward and checks the window, field, cursor and a temporary in-memory fingerprint of the text before inserting. If validation fails, check **Microphone → Background draft**. Click the transcript area to append locally instead. The Control Center test field isolates gestures and pauses grip dictation. RAW remains local to Microphone.
 
 1. Connect the EP-2350 by USB-C and start Hex. Choose **Text** in Walkie.
 2. In **Settings → Background dictation**, click **Allow …** and enable Walkie under **System Settings → Privacy & Security → Accessibility**. This gives Walkie permission to insert text in other apps.
@@ -29,7 +29,7 @@ Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anom
 
 Walkie checks the app, window, text field and available cursor information at grip-down, periodically during dictation, at release and before insertion. It rejects secure input and detected selections. macOS cannot make the final focus check and insertion atomic. Some editors do not expose cursor or selection information.
 
-In development builds, live dictation normally posts Command-V to the same foreground process and window even when macOS cannot identify a text field. Keep the intended editor focused. If no caret is visible, Walkie cannot detect a change of editor in that window. Secure input, detected password fields and detected selections block insertion. **⌘V posted** records dispatch only. Check the destination before pasting again. Walkie never retries a posted shortcut automatically.
+Live dictation normally posts Command-V to the same foreground process and window even when macOS cannot identify a text field. Keep the intended editor focused. If no caret is visible, Walkie cannot detect a change of editor in that window. Secure input, detected password fields and detected selections block insertion. **⌘V posted** records dispatch only. Check the destination before pasting again. Walkie never retries a posted shortcut automatically.
 
 OpenCode composers retain the attachment-aware insertion path. Remembered targets and History still require a recognized editor. White cannot undo clipboard pastes.
 
@@ -118,9 +118,9 @@ After USB setup, squeeze past 30%, speak, and release fully. The first squeeze l
 
 USB takes have no fixed duration. Audio stays in RAM until Stop (about 405 MB per hour before optional lab and debug copies). Available memory limits recording time. Long takes are split for Hex near quiet passages without dropping samples. Transcription starts after Stop. USB inactivity and per-request Hex timeouts still guard against stalled devices or services. Exports exceeding the RIFF size field use RF64.
 
-Development builds pad short USB timing gaps (16 or 32 blocks) with silence for Hex only, up to 32 blocks or 0.2% of the take, whichever is greater. Larger gaps and sequence errors require manual review. Missing speech cannot be reconstructed.
+Walkie pads short USB timing gaps (16 or 32 blocks) with silence for Hex only, up to 32 blocks or 0.2% of the take, whichever is greater. Larger gaps and sequence errors require manual review. Missing speech cannot be reconstructed.
 
-### History (development builds)
+### History
 
 Walkie keeps the last ten dictations in `~/Library/Application Support/Walkie/History`, including original USB audio, text, destination app and diagnostics. These files are local and unencrypted. Select **History** to listen, copy, transcribe again, insert into the displayed editor or delete a take. The optional age limit (1, 7 or 30 days) can remove entries sooner. DBG and RAW exports are independent.
 
