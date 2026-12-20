@@ -43,7 +43,9 @@ In **Control Center**, choose a profile and gesture. Drag an action onto one of 
 
 The **Standard** profile uses these defaults:
 
-- **Orange:** press once for Return in the focused editor. This can send a message. Double-press to start continuous recording and double-press again to stop. Neither double-press sends. In Settings choose a forward or reverse LED chase, all four lights, or the original device behavior.
+- **Orange:** press once for Return in the focused editor. This can send a message. Double-press to start the experimental continuous stream and double-press again to stop. Neither double-press sends. In Settings choose a forward or reverse LED chase, all four lights, or the original device behavior.
+
+**Hardware limitation under investigation:** On the tested EP-2350, both USB channels stayed at the idle noise floor with the grip released. The LED pattern confirms a running stream only. If the grip stays open and the peak never rises above 8 in the first two seconds, Walkie stops with a warning. Hold the grip throughout speech for reliable dictation.
 - **White:** remove the last verifiable Walkie insertion. If the editor or text has changed, Walkie may refuse the operation. It never issues a general Command-Z.
 - **Gray:** insert the last transcript without recording again.
 - **Hold gray for at least 520 ms and release:** start hands-free USB recording. Alternatively, tap gray while holding the grip and then release the grip. Press gray again, squeeze the grip again or click **Stop** in the Microphone view to finish. Walkie inserts the text once after processing. **Continuous** is assignable to any side button. During hands-free recording the initiating button acts as Stop.

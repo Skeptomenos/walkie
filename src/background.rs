@@ -162,6 +162,13 @@ impl Background {
         }
     }
 
+    pub fn usb_error(&mut self, lang: Language, reason: &'static str) {
+        if self.destination.take().is_some() {
+            self.show(lang, Mode::Notice(reason));
+            self.clear_at = Some(Instant::now() + Duration::from_secs(4));
+        }
+    }
+
     pub fn cancel(&mut self) {
         if self.destination.take().is_some() {
             self.close_indicator();

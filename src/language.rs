@@ -257,6 +257,7 @@ impl Language {
             "Keine Sensordaten · USB prüfen" => "No sensor data · Check USB",
             "Audioformat nicht erkannt" => "Unknown audio format",
             "USB getrennt" => "USB disconnected",
+            "Kein USB-Ton · Griff halten" => "No USB audio · Hold grip",
             "USB-Schreibfehler" => "USB write failed",
             "Keine USB-Antwort" => "No USB response",
             "USB-Datenfehler" => "USB data error",

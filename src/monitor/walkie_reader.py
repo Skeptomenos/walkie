@@ -46,6 +46,10 @@ def pack_four(samples: int, clock: int, slot: int, packet) -> int:
             return 0
     return 1
 
+@micropython.viper
+def available_blocks(cursor: int, stamps: int, slot: int) -> int:
+    return (((int(ptr32(cursor)[0])-stamps) >> 2)-slot) & 15
+
 def stream(limit, push=False, latched=False, latch_mask=0, led=3):
     base = 0x50000000
     def reg(addr):
@@ -89,7 +93,7 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=3):
         while not limit or sent < limit:
             if diff(ticks(), start) > 1000:
                 raise ValueError('deadline')
-            available = ((reg(cursor)-stamps)//4-slot) & 15
+            available = available_blocks(cursor, stamps, slot)
             if available < 4:
                 continue
             if not pack_four(audio, stamps, slot, pkt):

@@ -354,10 +354,12 @@ impl State {
                 }
                 Err(mpsc::TryRecvError::Empty) => return changed,
                 other => {
-                    self.message = match other {
-                        Ok(monitor::Capture::Finished(Err(e))) => e.into(),
-                        _ => "USB getrennt".into(),
+                    let reason = match other {
+                        Ok(monitor::Capture::Finished(Err(e))) => e,
+                        _ => "USB getrennt",
                     };
+                    self.background.usb_error(self.desktop.language, reason);
+                    self.message = reason.into();
                     self.stop_usb();
                     return true;
                 }

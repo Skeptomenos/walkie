@@ -256,6 +256,22 @@ fn release_grip(s: &mut State, tx: mpsc::Sender<monitor::Capture>) {
 }
 
 #[test]
+fn interrupted_usb_reports_failure_and_preserves_draft() {
+    let mut s = State {
+        phase: Phase::Draft(Target::preview(), "Earlier".into()),
+        ..Default::default()
+    };
+    FIELD.set(Some(4));
+    let tx = hidden_take(&mut s);
+    tx.send(monitor::Capture::Finished(Err("USB-Stream unterbrochen")))
+        .unwrap();
+    assert!(s.poll_usb());
+    assert!(!s.background.in_progress());
+    assert_eq!(s.message, "USB-Stream unterbrochen");
+    assert!(matches!(s.phase,Phase::Draft(_,ref body) if body=="Earlier"));
+}
+
+#[test]
 fn visible_but_unfocused_walkie_inserts_into_the_other_app() {
     FIELD.set(Some(4));
     let mut s = State {

@@ -110,6 +110,29 @@ impl Console<'_> {
     }
 }
 
+const NO_INPUT: &str = "Kein USB-Ton · Griff halten";
+
+fn missing_input(meter: &Meter) -> bool {
+    // Both channels on the resting EP-2350 stayed at a peak of 8 even
+    // during test tones. Never cut off a take that has already seen audio.
+    meter.packets >= 880 && meter.max_grip < 25 && meter.peak <= 8
+}
+
+#[test]
+fn idle_floor_only_stops_a_silent_open_grip() {
+    let mut m = Meter::default();
+    m.peak = 8;
+    m.packets = 879;
+    assert!(!missing_input(&m));
+    m.packets += 1;
+    assert!(missing_input(&m));
+    m.max_grip = 100;
+    assert!(!missing_input(&m));
+    m.max_grip = 0;
+    m.peak = 12;
+    assert!(!missing_input(&m));
+}
+
 fn rejection(meter: &Meter) -> Option<&'static str> {
     if meter.sequence_errors != 0 || meter.timing_errors != 0 {
         Some("USB-Aussetzer · bitte wiederholen")
@@ -165,6 +188,7 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
     let mut meter = Meter::default();
     let mut pcm = Vec::new();
     let mut interrupted = false;
+    let mut silent = false;
     loop {
         let mut packet = [0; PACKET];
         link.take(&mut packet[..4])?;
@@ -182,6 +206,9 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
             }
             if cancel.load(Ordering::Relaxed) {
                 return Err("Abgebrochen");
+            }
+            if silent {
+                return Err(NO_INPUT);
             }
             let rejected = rejection(&meter);
             let metadata=trace.map(|samples|serde_json::json!({
@@ -212,8 +239,13 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 .transport
                 .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
         }
+        if !interrupted && packet[14] == 1 && missing_input(&meter) {
+            silent = true;
+        }
         if !interrupted
-            && (job.transport.load(Ordering::Relaxed) == 2 || cancel.load(Ordering::Relaxed))
+            && (silent
+                || job.transport.load(Ordering::Relaxed) == 2
+                || cancel.load(Ordering::Relaxed))
         {
             // MicroPython raises KeyboardInterrupt inside stream; its finally
             // restores DMA before acknowledging the last complete packet.
