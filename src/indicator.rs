@@ -10,7 +10,11 @@ const WIDTH: f32 = 162.;
 
 impl Style {
     pub fn width(self) -> f32 {
-        if self == Self::Lab { 208. } else { WIDTH }
+        match self {
+            Self::Lab => 208.,
+            Self::Matrix => WIDTH,
+            Self::Wave => 127.,
+        }
     }
 }
 
@@ -19,6 +23,7 @@ pub enum Style {
     #[default]
     Matrix,
     Lab,
+    Wave,
 }
 
 impl Style {
@@ -31,6 +36,7 @@ impl Style {
     pub fn load() -> Self {
         match Self::path().and_then(std::fs::read_to_string).as_deref() {
             Ok("lab") => Self::Lab,
+            Ok("wave") => Self::Wave,
             _ => Self::Matrix,
         }
     }
@@ -41,7 +47,14 @@ impl Style {
         }
         let path = Self::path()?;
         std::fs::create_dir_all(path.parent().unwrap())?;
-        std::fs::write(path, if self == Self::Lab { "lab" } else { "matrix" })
+        std::fs::write(
+            path,
+            match self {
+                Self::Lab => "lab",
+                Self::Wave => "wave",
+                Self::Matrix => "matrix",
+            },
+        )
     }
 }
 
@@ -183,6 +196,42 @@ pub fn view(s: &Indicator, cx: &mut Cx<Indicator>) -> El {
     display(s, cx.is_reduced_motion())
 }
 
+fn lab_level(sample: u16) -> f32 {
+    ((20. * (f32::from(sample) / 32768.).log10() + 80.) / 80.).clamp(0., 1.)
+}
+
+fn wave(s: &Indicator, p: f32, reduced: bool, message: &str) -> El {
+    let mut plot = row().size(SIZE.0, SIZE.1).label(s.lang.text(message));
+    let right = if s.docked {
+        SIZE.0
+    } else {
+        (SIZE.0 + s.style.width()) / 2.
+    };
+    let red = rgb(0xff3928);
+    for (i, &sample) in s.peaks.iter().rev().enumerate() {
+        let reveal = (p * 34. - i as f32).clamp(0., 3.) / 3.;
+        if reveal == 0. {
+            break;
+        }
+        let height = if reduced {
+            4.
+        } else if s.mode == Mode::Processing {
+            3. + 6. * (s.age * 8. - i as f32 * 0.22).sin().powi(4)
+        } else {
+            (24. * lab_level(sample)).max(3.)
+        };
+        let h = height * reveal;
+        plot = plot.child(
+            col()
+                .absolute(right - 3. - i as f32 * 4., (SIZE.1 - h) / 2.)
+                .size(3., h)
+                .radius(0.75)
+                .fill(red),
+        );
+    }
+    plot
+}
+
 pub fn display(s: &Indicator, reduced: bool) -> El {
     let orange = rgb(0xff5d19);
     let ivory = rgb(0xfff8e6);
@@ -214,6 +263,9 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
         Mode::Processing | Mode::Closing => "Walkie · Hex …",
     };
     let p = if reduced { 1. } else { s.open };
+    if s.style == Style::Wave {
+        return wave(s, p, reduced, message);
+    }
     let full = s.style.width();
     let width = 32. + (full - 32.) * (p * p * (3. - 2. * p));
     let mut panel = face(width).label(s.lang.text(message)).child(
@@ -267,7 +319,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
             if x + 9. > width {
                 break;
             }
-            let level = ((db(sample) + 80.) / 80.).clamp(0., 1.);
+            let level = lab_level(sample);
             let h = if reduced { 1. } else { (level * 20.).max(1.) };
             let color = if sample >= 32767 {
                 rgb(0xff4433)
@@ -321,6 +373,15 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_wave_fits_the_reserved_menu_space() {
+        let s = Indicator::default();
+        assert_eq!(Style::Wave.width(), (s.peaks.len() - 1) as f32 * 4. + 3.);
+        assert_eq!(lab_level(0), 0.);
+        assert_eq!(lab_level(32768), 1.);
+        assert!(lab_level(300) < lab_level(3000));
+    }
 
     #[test]
     fn lab_retains_style_but_resets_levels_between_takes() {

@@ -842,6 +842,7 @@ pub(super) fn settings(s: &State) -> El {
     for (style, name, key) in [
         (Style::Matrix, "Punktmatrix", "indicator-matrix"),
         (Style::Lab, "Audio-Labor", "indicator-lab"),
+        (Style::Wave, "Rote Welle", "indicator-wave"),
     ] {
         styles = styles.child(
             button(lang.text(name), s.background.style == style, move |s| {

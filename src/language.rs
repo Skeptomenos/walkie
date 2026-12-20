@@ -66,6 +66,7 @@ impl Language {
             "Sprache" => "Language",
             "Aufnahmeanzeige" => "Recording indicator",
             "Punktmatrix" => "Dot matrix",
+            "Rote Welle" => "Red wave",
             "Anzeige nicht gespeichert" => "Could not save indicator style",
             "Sprache nicht gespeichert" => "Could not save language",
             "Modus · Text" => "Mode · Text",
