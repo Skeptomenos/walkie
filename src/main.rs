@@ -880,6 +880,7 @@ fn app() -> AppSpec<State> {
     AppSpec {
         scenes: &[
             ("indicator-states", |s| s.desktop.page = 7),
+            ("indicator-transition", |s| s.desktop.page = 8),
             ("control", |s| s.desktop.page = 1),
             ("desktop", |s| {
                 let mut panel = monitor::Panel::open(None);

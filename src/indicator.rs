@@ -89,6 +89,8 @@ pub struct Indicator {
     lang: Language,
     previous: Option<f64>,
     age: f32,
+    // Keep the scan's clock across delivery, including a sub-frame Hex reply.
+    scan_at_delivery: f32,
     phase: f32,
     open: f32,
     target: f32,
@@ -114,6 +116,11 @@ impl Indicator {
             };
         }
         self.lang = lang;
+        self.scan_at_delivery = if self.mode == Mode::Processing {
+            self.age
+        } else {
+            0.
+        };
         if self.mode == Mode::Off {
             self.previous = None;
         }
@@ -239,7 +246,7 @@ pub fn view(s: &Indicator, cx: &mut Cx<Indicator>) -> El {
     display(s, cx.is_reduced_motion())
 }
 
-pub fn states(reduced: bool) -> El {
+pub fn states(reduced: bool, transition: bool) -> El {
     let mut sheet = col()
         .w_full()
         .h_full()
@@ -252,19 +259,31 @@ pub fn states(reduced: bool) -> El {
         headings = headings.child(col().w(SIZE.0).center().child(title(style.name())));
     }
     sheet = sheet.child(headings);
-    for (name, mode, age, silent) in [
-        ("Aufnahme · Stille", Mode::Recording, 0., true),
-        ("Aufnahme · Sprache", Mode::Recording, 0., false),
-        ("Transkription läuft", Mode::Processing, 0.42, false),
-        ("Einfügen bestätigt", Mode::Inserted, 0.25, false),
-        ("⌘V ausgelöst · unbestätigt", Mode::Posted, 0.25, false),
-        (
-            "Fehler · Verlauf prüfen",
-            Mode::Notice("Keine Sprache erkannt"),
-            0.25,
-            false,
-        ),
-    ] {
+    let rows = if transition {
+        [
+            ("Aufnahme", Mode::Recording, 0., false),
+            ("Hex · 40 ms", Mode::Processing, 0.04, false),
+            ("Bestätigt · +40 ms", Mode::Inserted, 0.04, false),
+            ("+90 ms", Mode::Inserted, 0.09, false),
+            ("+150 ms", Mode::Inserted, 0.15, false),
+            ("+220 ms", Mode::Inserted, 0.22, false),
+        ]
+    } else {
+        [
+            ("Aufnahme · Stille", Mode::Recording, 0., true),
+            ("Aufnahme · Sprache", Mode::Recording, 0., false),
+            ("Transkription läuft", Mode::Processing, 0.42, false),
+            ("Einfügen bestätigt", Mode::Inserted, 0.25, false),
+            ("⌘V ausgelöst · unbestätigt", Mode::Posted, 0.25, false),
+            (
+                "Fehler · Verlauf prüfen",
+                Mode::Notice("Keine Sprache erkannt"),
+                0.25,
+                false,
+            ),
+        ]
+    };
+    for (name, mode, age, silent) in rows {
         let mut line = row().items_center().child(title(name).w(232.));
         for style in [Style::Matrix, Style::Lab, Style::Wave] {
             let mut s = Indicator {
@@ -281,8 +300,17 @@ pub fn states(reduced: bool) -> El {
                 });
                 s.advance(0.034);
             }
-            s.mode = mode;
-            s.age = age;
+            if transition && mode != Mode::Recording {
+                s.set(Mode::Processing, Language::German);
+                s.advance(0.04);
+                if mode == Mode::Inserted {
+                    s.set(mode, Language::German);
+                    s.advance(age);
+                }
+            } else {
+                s.mode = mode;
+                s.age = age;
+            }
             line = line.child(display(&s, reduced));
         }
         sheet = sheet.child(line);
@@ -331,6 +359,41 @@ fn ease(t: f32) -> f32 {
 }
 
 impl Indicator {
+    fn scan_time(&self) -> f32 {
+        if self.mode == Mode::Processing {
+            self.age
+        } else {
+            self.scan_at_delivery + self.age
+        }
+    }
+
+    // Blend in place. A fast reply only carries forward the fraction of the
+    // scan already visible, so the white processing light never flashes.
+    fn weights(&self, x: f32, reduced: bool) -> (f32, f32) {
+        let terminal = matches!(self.mode, Mode::Inserted | Mode::Posted | Mode::Notice(_));
+        if reduced {
+            return (
+                f32::from(self.mode == Mode::Processing),
+                f32::from(terminal),
+            );
+        }
+        let scan = if self.mode == Mode::Processing {
+            self.age
+        } else {
+            self.scan_at_delivery
+        };
+        let done = if terminal {
+            ease((self.age - 0.045 * (1. - x)) / 0.175)
+        } else {
+            0.
+        };
+        (ease(scan / 0.16), done)
+    }
+
+    fn lamp_light(&self, reduced: bool) -> Color {
+        let (scan, done) = self.weights(0., reduced);
+        mix(mix(rgb(0xff5d19), rgb(0xfff8e6), scan), self.lamp(), done)
+    }
     fn lamp(&self) -> Color {
         match self.mode {
             Mode::Inserted => rgb(0x49df89),
@@ -345,20 +408,18 @@ impl Indicator {
         let head = if reduced {
             0.5
         } else {
-            1.12 - (self.age / 0.82).fract() * 1.24
+            1.12 - (self.scan_time() / 0.82).fract() * 1.24
         };
         ease(1. - (x - head).abs() / 0.14)
     }
 
     fn bar(&self, i: usize, height: f32, color: Color, reduced: bool) -> (f32, Color) {
-        match self.mode {
-            Mode::Processing => {
-                let light = self.scan(i as f32 / 31., reduced);
-                (
-                    2. + height * 0.25 + light * 11.,
-                    mix(color, self.lamp(), light),
-                )
-            }
+        let x = i as f32 / 31.;
+        let (scan, done) = self.weights(x, reduced);
+        let light = self.scan(x, reduced);
+        let height = height + (2. + height * 0.25 + light * 11. - height) * scan;
+        let color = mix(color, rgb(0xfff8e6), light * scan);
+        let (target, tint) = match self.mode {
             Mode::Inserted | Mode::Posted | Mode::Notice(_) => {
                 let shape = match self.mode {
                     Mode::Inserted => [5., 9., 14., 9., 5.],
@@ -372,43 +433,50 @@ impl Indicator {
                     (2., rgb(0x72746e))
                 }
             }
-            _ => (height, color),
-        }
+            _ => return (height, color),
+        };
+        (height + (target - height) * done, mix(color, tint, done))
     }
 
-    fn pixel(&self, column: i32, line: i32, reduced: bool) -> Option<Color> {
+    fn pixel(&self, column: i32, line: i32, reduced: bool, base: Color) -> Color {
         let off = rgb(0x353632);
         let i = column + COLUMNS / 2;
-        if self.mode == Mode::Processing {
-            let x = i as f32 / (COLUMNS - 1) as f32;
+        let x = i as f32 / (COLUMNS - 1) as f32;
+        let (scan, done) = self.weights(x, reduced);
+        let mut current = base;
+        if scan > 0. {
             let light = self.scan(x, reduced);
             let level = lab_level(self.peaks[(x * 31.).round() as usize]);
-            let height = (level * 2. + light * 2.5).round() as i32;
-            let strength = if line.abs() <= height {
-                0.32 + 0.68 * light
-            } else {
-                0.
-            };
-            return Some(mix(off, mix(rgb(0xff5d19), self.lamp(), light), strength));
+            let height = level * 2. + light * 2.5;
+            let strength = ease(height + 1. - line.abs() as f32) * (0.32 + 0.68 * light);
+            current = mix(
+                base,
+                mix(off, mix(rgb(0xff5d19), rgb(0xfff8e6), light), strength),
+                scan,
+            );
         }
         let lit = match self.mode {
             Mode::Inserted => {
                 let y = if i <= 4 { i - 2 } else { 6 - i };
-                (1..=9).contains(&i)
-                    && (line == y || line == y + 1)
-                    && (reduced || self.age * 75. >= i as f32)
+                (1..=9).contains(&i) && (line == y || line == y + 1)
             }
             Mode::Posted => matches!(i, 2 | 5 | 8) && line == 0,
             Mode::Notice(_) => matches!(i, 4 | 5) && matches!(line, -3..=0 | 2),
-            _ => return None,
+            _ => return current,
         };
-        Some(if lit {
+        let target = if lit {
             self.lamp()
         } else if line == 0 && i >= 12 {
             rgb(0x545650)
         } else {
             off
-        })
+        };
+        let progress = if lit && self.mode == Mode::Inserted && !reduced {
+            ease((self.age - i as f32 * 0.011) / 0.105)
+        } else {
+            done
+        };
+        mix(current, target, progress)
     }
 }
 
@@ -436,11 +504,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
         Mode::Recording => "Walkie · Aufnahme",
         Mode::Closing => "Walkie · Hex …",
     };
-    let p = if reduced || !matches!(s.mode, Mode::Recording | Mode::Closing) {
-        1.
-    } else {
-        s.open
-    };
+    let p = if reduced { 1. } else { s.open };
     if s.style == Style::Wave {
         return wave(s, p, reduced, message);
     }
@@ -448,7 +512,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
     let width = 32. + (full - 32.) * (p * p * (3. - 2. * p));
     let mut panel = face(width)
         .label(s.lang.text(message))
-        .child(lamp(s.lamp()).absolute(10.5, 8.5));
+        .child(lamp(s.lamp_light(reduced)).absolute(10.5, 8.5));
     if width > 40. {
         panel = panel.child(col().absolute(24., 4.).size(1., 18.).fill(rgb(0x484944)));
     }
@@ -487,9 +551,12 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
             let amber = energy(b);
             let strength = (0.38 + 0.62 * (a - b).abs().min(1.)) * (1. - 0.68 * x.powi(6));
             let tint = mix(orange, ivory, white / (white + amber + 0.001));
-            let color = s
-                .pixel(column, line, reduced)
-                .unwrap_or_else(|| mix(off, tint, white.max(amber) * strength));
+            let color = s.pixel(
+                column,
+                line,
+                reduced,
+                mix(off, tint, white.max(amber) * strength),
+            );
             panel = panel.child(
                 col()
                     .absolute(28. + half + offset - 1., 12. + line as f32 * 2.5)
@@ -507,6 +574,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_visual_jump_for_instant_short_or_long_transcriptions() {
+        for duration in [0., 0.008, 0.04, 0.16, 0.42, 1.66] {
+            let mut s = Indicator {
+                mode: Mode::Recording,
+                open: 1.,
+                ..Default::default()
+            };
+            let frame = |s: &Indicator| {
+                let mut values = Vec::new();
+                for i in 0..32 {
+                    let (h, c) = s.bar(i, 19., rgb(0xff3928), false);
+                    values.extend([h, c.r, c.g, c.b]);
+                }
+                for column in -21..=21 {
+                    for line in -4..=4 {
+                        let c = s.pixel(column, line, false, rgb(0xff5d19));
+                        values.extend([c.r, c.g, c.b]);
+                    }
+                }
+                let lamp = s.lamp_light(false);
+                values.extend([lamp.r, lamp.g, lamp.b]);
+                values
+            };
+            let recording = frame(&s);
+            s.set(Mode::Processing, Language::German);
+            assert_eq!(frame(&s), recording);
+            s.advance(duration);
+            let processing = frame(&s);
+            s.set(Mode::Inserted, Language::German);
+            assert_eq!(frame(&s), processing);
+            s.advance(0.23);
+            assert_eq!(s.weights(0., false).1, 1.);
+        }
+    }
+
+    #[test]
     fn scan_moves_toward_the_lamp_and_the_check_draws_at_the_front() {
         let mut s = Indicator {
             mode: Mode::Processing,
@@ -520,10 +623,10 @@ mod tests {
         s.mode = Mode::Inserted;
         s.age = 0.;
         let green = |color: Color| color.g > color.r * 1.5;
-        assert!(!green(s.pixel(-12, -3, false).unwrap()));
-        assert!(green(s.pixel(-12, -3, true).unwrap()));
-        s.age = 0.15;
-        assert!(green(s.pixel(-12, -3, false).unwrap()));
+        assert!(!green(s.pixel(-12, -3, false, rgb(0))));
+        assert!(green(s.pixel(-12, -3, true, rgb(0))));
+        s.age = 0.23;
+        assert!(green(s.pixel(-12, -3, false, rgb(0))));
         assert!(green(s.bar(2, 0., rgb(0), false).1));
         assert!(!green(s.bar(31, 0., rgb(0), false).1));
     }
