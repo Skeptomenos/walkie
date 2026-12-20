@@ -177,6 +177,7 @@ fn read_alone_is_not_success_and_feedback_overrides_confirmation() {
             },
             Event::Clipboard {
                 read_ms: Some(10),
+                after_read_ms: Some(500),
                 restore: "restored",
             },
             Event::Receipt {

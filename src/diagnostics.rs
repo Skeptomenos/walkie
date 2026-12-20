@@ -84,6 +84,7 @@ pub enum Event {
     },
     Clipboard {
         read_ms: Option<u128>,
+        after_read_ms: Option<u128>,
         restore: &'static str,
     },
     Dispatched {

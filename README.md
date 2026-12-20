@@ -4,7 +4,7 @@
 
 Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). Squeeze the EP-2350 grip, speak, then release to insert text at the cursor in a supported editor. [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. Audio and controls travel over one USB-C cable.
 
-**Preview 0.3.0.** Walkie keeps the last ten dictations on your Mac, including original USB audio. [Local diagnostics](#local-diagnostics) run even with DBG off. Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session and click the transcript area on the Microphone tab before speaking. Live session delivery and the global shortcut still need testing.
+**Preview 0.3.1.** Walkie keeps the last ten dictations on your Mac, including original USB audio. [Local diagnostics](#local-diagnostics) run even with DBG off. Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session and click the transcript area on the Microphone tab before speaking. Live session delivery and the global shortcut still need testing.
 
 <p align="center">
   <img src="docs/images/idle.png" width="46%" alt="Walkie in local mode, showing the FX-MIC and three controls">
@@ -16,7 +16,7 @@ Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anom
 
 ## Try your first recording
 
-**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.3.0), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
+**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.3.1), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
 ### Background dictation
 
@@ -33,7 +33,7 @@ Live dictation normally posts Command-V to the same foreground process and windo
 
 OpenCode composers retain the attachment-aware insertion path. Remembered targets and History still require a recognized editor. White cannot undo clipboard pastes.
 
-Live paste uses a local clipboard provider adapted from [Hex](https://github.com/anomalyco/hex/blob/v3.8.1/src/paste/macos/promise.rs). Walkie waits for a read (at least half a second, up to two seconds) before restoring the original clipboard unless you copied something else. Clipboard managers can also trigger a read. Concealed items, file promises or unavailable clipboard data can prevent pasting.
+Live paste uses a local clipboard provider adapted from [Hex](https://github.com/anomalyco/hex/blob/v3.8.1/src/paste/macos/promise.rs). Walkie waits up to two seconds for the first read, then keeps the dictation available for another 500 ms so a second read gets the same text. If you copy something else, that copy takes precedence. Clipboard managers can also trigger a read. Concealed items, file promises or unavailable clipboard data can prevent pasting.
 
 The recording indicator dropdown previews all styles with synthetic peaks. Opening it does not start a recording.
 

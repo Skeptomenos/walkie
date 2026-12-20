@@ -18,6 +18,8 @@ use std::{
 };
 
 pub const BUSY: &str = "Zwischenablage belegt";
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+const READ_GRACE: Duration = Duration::from_millis(500);
 type Items = Retained<NSArray<ProtocolObject<dyn NSPasteboardWriting>>>;
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -26,7 +28,7 @@ struct Restore {
     offered: Instant,
     original: Items,
     version: isize,
-    due: Instant,
+    posted: Instant,
     provider: Option<Retained<WalkiePasteText>>,
 }
 
@@ -59,24 +61,26 @@ define_class!(
 impl Restore {
     fn report(&self, restore: &'static str) {
         if let Some(log) = &self.log {
-            let read_ms = self
-                .provider
-                .as_ref()
-                .and_then(|p| p.ivars().read.get())
-                .map(|at| at.saturating_duration_since(self.offered).as_millis());
-            log.record(Event::Clipboard { read_ms, restore });
+            let read = self.provider.as_ref().and_then(|p| p.ivars().read.get());
+            log.record(Event::Clipboard {
+                read_ms: read.map(|at| at.saturating_duration_since(self.offered).as_millis()),
+                after_read_ms: read.map(|at| at.elapsed().as_millis()),
+                restore,
+            });
         }
     }
     fn delay(&self, now: Instant) -> Option<Duration> {
-        let left = self.due.checked_duration_since(now)?;
         if let Some(provider) = &self.provider {
-            // A clipboard manager may read before the actual target.
-            if provider.ivars().read.get().is_some() {
-                return left.checked_sub(Duration::from_millis(1500));
+            // A delayed reader may request the same data again. The timeout
+            // only applies while unread. An early manager read cannot shorten
+            // the minimum hold after dispatch.
+            if let Some(&read) = provider.ivars().read.get() {
+                return (read.max(self.posted) + READ_GRACE).checked_duration_since(now);
             }
+            let left = (self.posted + READ_TIMEOUT).checked_duration_since(now)?;
             return Some(left.min(Duration::from_millis(50)));
         }
-        Some(left)
+        (self.posted + READ_GRACE).checked_duration_since(now)
     }
 }
 
@@ -146,7 +150,7 @@ fn offer(
     if let Some(old) = pending
         .as_ref()
         .filter(|old| old.version == before && old.provider.is_none())
-        && let Some(delay) = old.due.checked_duration_since(Instant::now())
+        && let Some(delay) = old.delay(Instant::now())
         && delay > Duration::from_millis(400)
     {
         std::thread::sleep(delay - Duration::from_millis(400));
@@ -205,7 +209,7 @@ fn offer(
         provider,
         original,
         version,
-        due: Instant::now(),
+        posted: offered,
     };
     if let Some(old) = pending.take() {
         old.report(if before == old.version {
@@ -225,7 +229,7 @@ fn offer(
         restore(board, state)?;
         return Err(e);
     }
-    state.due = Instant::now() + Duration::from_millis(if live { 2000 } else { 500 });
+    state.posted = Instant::now();
     *pending = Some(state);
     if let Some(log) = log {
         log.record(Event::Dispatched { live });
@@ -251,6 +255,11 @@ pub fn send(
             post,
         )
     })
+}
+
+#[cfg(not(test))]
+pub fn pending() -> bool {
+    PENDING.with_borrow(Option::is_some)
 }
 
 pub fn live_read() -> bool {
@@ -283,6 +292,55 @@ mod tests {
     static BOARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    fn late_live_reads_keep_the_current_take_for_a_second_reader() {
+        let _guard = BOARD.lock().unwrap();
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let kind = NSString::from_str("public.utf8-plain-text");
+        for ms in [629, 933, 935, 24, 1999] {
+            board.clearContents();
+            assert!(board.setString_forType(&NSString::from_str("previous"), &kind));
+            let mut pending = None;
+            offer(
+                &board,
+                &mut pending,
+                "current",
+                true,
+                None,
+                || Ok(()),
+                || Ok(()),
+            )
+            .unwrap();
+            let old = pending.as_ref().unwrap();
+            let posted = old.posted;
+            let read = posted + Duration::from_millis(ms);
+            // Advance the provider clock without sleeping or posting a shortcut.
+            old.provider
+                .as_ref()
+                .unwrap()
+                .ivars()
+                .read
+                .set(read)
+                .unwrap();
+            assert_eq!(board.stringForType(&kind).unwrap().to_string(), "current");
+            let second = read + Duration::from_millis(15);
+            if old.delay(second).is_none() {
+                restore(&board, pending.take().unwrap()).unwrap();
+            }
+            assert_eq!(
+                board.stringForType(&kind).unwrap().to_string(),
+                "current",
+                "first read at {ms} ms"
+            );
+            let old = pending.take().unwrap();
+            assert_eq!(old.delay(second), Some(Duration::from_millis(485)));
+            assert!(old.delay(read + Duration::from_millis(501)).is_none());
+            restore(&board, old).unwrap();
+            assert_eq!(board.stringForType(&kind).unwrap().to_string(), "previous");
+        }
+        board.clearContents();
+    }
+
+    #[test]
     fn live_offer_waits_for_a_read_and_restores_the_original() {
         let _guard = BOARD.lock().unwrap();
         let b = NSPasteboard::pasteboardWithUniqueName();
@@ -301,9 +359,12 @@ mod tests {
         )
         .unwrap();
         let old = pending.as_ref().unwrap();
-        let late = old.due - Duration::from_millis(250);
+        let late = old.posted + READ_TIMEOUT - Duration::from_millis(250);
         assert!(old.delay(late).is_some());
-        assert!(old.delay(old.due + Duration::from_millis(1)).is_none());
+        assert!(
+            old.delay(old.posted + READ_TIMEOUT + Duration::from_millis(1))
+                .is_none()
+        );
         assert_eq!(b.stringForType(&kind).unwrap().to_string(), "Hallo 🎤");
         assert!(old.delay(late).is_none());
         restore(&b, pending.take().unwrap()).unwrap();

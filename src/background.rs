@@ -674,6 +674,9 @@ pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
         && !s.raw
         && !s.background.suspended()
         && !s.background.in_progress()
+        // Keep the main thread available for the pasteboard provider. Only
+        // skip speculative AX lookups, never the checks on a real delivery.
+        && !crate::paste::pending()
     {
         s.background.editor.warm();
     }
