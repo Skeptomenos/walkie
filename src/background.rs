@@ -1,11 +1,12 @@
-use super::{Key, KeyEvent, Language, Phase, State, audio, controls, focus, label, rgb};
+use super::{Key, KeyEvent, Language, Phase, State, audio, controls, focus, indicator};
 #[cfg(test)]
 use crate::tests::Field;
 #[cfg(not(test))]
 use focus::Field;
+use indicator::{Indicator, Mode};
 use rune::{
-    App, Cx, DisplayTarget, El, KeyPolicy, OverlayHandle, OverlayInput, OverlayOptions,
-    OverlaySpec, ScreenEdge, ShortcutPhase, row,
+    App, DisplayTarget, KeyPolicy, OverlayHandle, OverlayInput, OverlayOptions, OverlaySpec,
+    ScreenEdge, ShortcutPhase,
 };
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ const SHORTCUT: &str = "ctrl+alt+shift+r";
 
 #[derive(Default)]
 pub(super) struct Background {
-    indicator: Option<OverlayHandle<(Language, &'static str)>>,
+    indicator: Option<OverlayHandle<Indicator>>,
     clear_at: Option<Instant>,
     pub(super) active: bool,
     pub(super) hidden: bool,
@@ -38,18 +39,43 @@ impl Background {
         self.sleeping || self.locked || self.inactive
     }
 
-    fn show(&mut self, lang: Language, message: &'static str) {
+    fn show(&mut self, lang: Language, mode: Mode) {
         self.clear_at = None;
         if let Some(hud) = &self.indicator {
-            hud.update(move |value, _| *value = (lang, message));
-            hud.show();
+            hud.update(move |s, tx| {
+                s.set(mode, lang);
+                tx.wake_after(Duration::ZERO);
+            });
+            if mode == Mode::Recording {
+                hud.fade_in(Duration::from_millis(85));
+            } else {
+                hud.show();
+            }
+        }
+    }
+
+    pub fn peak(&self, peak: u16) {
+        if self.in_progress()
+            && let Some(hud) = &self.indicator
+        {
+            hud.update(move |s, _| s.peak(peak));
+        }
+    }
+
+    fn close_indicator(&self) {
+        if let Some(hud) = &self.indicator {
+            hud.update(|s, tx| {
+                s.close();
+                tx.wake_after(Duration::ZERO);
+            });
+            hud.fade_out(indicator::EXIT);
         }
     }
 
     pub fn begin(&mut self, lang: Language) {
         self.destination = Some(Field::capture());
         self.next_check = None;
-        self.show(lang, "Walkie · Aufnahme");
+        self.show(lang, Mode::Recording);
     }
 
     pub fn in_progress(&self) -> bool {
@@ -73,15 +99,13 @@ impl Background {
     pub fn transcribing(&mut self, lang: Language) {
         if self.in_progress() {
             self.check_focus();
-            self.show(lang, "Walkie · Hex …");
+            self.show(lang, Mode::Processing);
         }
     }
 
     pub fn cancel(&mut self) {
-        if self.destination.take().is_some()
-            && let Some(hud) = &self.indicator
-        {
-            hud.hide();
+        if self.destination.take().is_some() {
+            self.close_indicator();
         }
     }
 
@@ -101,9 +125,7 @@ impl Background {
                 match destination.and_then(|field| field.insert(text)) {
                     Ok(()) => {
                         message.clear();
-                        if let Some(hud) = &self.indicator {
-                            hud.hide();
-                        }
+                        self.close_indicator();
                         return;
                     }
                     Err(reason) => {
@@ -131,37 +153,24 @@ impl Background {
                 "Keine Sprache erkannt"
             }
         };
-        self.show(desktop.language, status);
+        self.show(desktop.language, Mode::Notice(status));
         self.clear_at = Some(Instant::now() + Duration::from_secs(3));
     }
 }
 
-fn indicator(
-    &(lang, message): &(Language, &'static str),
-    _: &mut Cx<(Language, &'static str)>,
-) -> El {
-    row()
-        .size(300., 40.)
-        .radius(20.)
-        .fill(rgb(0x231f1e))
-        .center()
-        .gap(9.)
-        .child(row().size(10., 10.).radius(5.).fill(rgb(0xff5634)))
-        .child(label(lang.text(message), 14., 600., rgb(0xfff8ef)))
-}
-
 pub(super) fn install(mut app: App<State>) -> App<State> {
     let hud = app.overlay(
-        OverlaySpec::new("Walkie", (300., 40.), indicator)
-            .edge(ScreenEdge::Bottom)
-            .margin(36.)
+        OverlaySpec::new("Walkie", indicator::SIZE, indicator::view)
+            .edge(ScreenEdge::Top)
+            .margin(8.)
+            .poll(indicator::poll)
             .options(OverlayOptions {
                 display: DisplayTarget::UnderPointer,
                 keys: KeyPolicy::None,
                 input: OverlayInput::None,
                 ..Default::default()
             }),
-        (Language::default(), "Walkie · Aufnahme"),
+        Indicator::default(),
     );
     app.handle()
         .update(move |s, _| s.background.indicator = Some(hud));
@@ -223,7 +232,7 @@ fn shortcut(s: &mut State, phase: ShortcutPhase) {
             s.held.retain(|key| key != &space);
             if matches!(s.phase, Phase::Recording(..)) {
                 s.background.active = true;
-                s.background.show(s.desktop.language, "Walkie · Aufnahme");
+                s.background.show(s.desktop.language, Mode::Recording);
             }
         }
         ShortcutPhase::Released if s.background.active => {
@@ -238,9 +247,7 @@ fn shortcut(s: &mut State, phase: ShortcutPhase) {
 fn stop_shortcut(s: &mut State) {
     if s.background.active && !matches!(s.phase, Phase::Recording(..)) {
         s.background.active = false;
-        if let Some(hud) = &s.background.indicator {
-            hud.hide();
-        }
+        s.background.close_indicator();
     }
 }
 
@@ -264,7 +271,7 @@ pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
         } else {
             s.background.clear_at = None;
             if let Some(hud) = &s.background.indicator {
-                hud.hide();
+                hud.fade_out(Duration::from_millis(140));
             }
         }
     }

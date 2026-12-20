@@ -5,6 +5,7 @@ mod battery;
 mod controls;
 #[cfg_attr(test, allow(dead_code))]
 mod focus;
+mod indicator;
 mod language;
 mod monitor;
 mod process;
@@ -308,6 +309,7 @@ impl State {
                 Ok(monitor::Capture::Ready) => session.ready = true,
                 Ok(monitor::Capture::Started) => session.active = true,
                 Ok(monitor::Capture::Level(peak, twin)) => {
+                    self.background.peak(peak);
                     if self.envelope.len() == 52 {
                         self.envelope.pop_front();
                     }
