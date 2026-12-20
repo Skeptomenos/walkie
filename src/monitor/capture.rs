@@ -15,7 +15,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 pub(crate) enum Capture {
     Ready,
-    Started,
+    Started(u64),
     Level(u16, super::Twin),
     Finished(Result<crate::audio::Take>),
 }
@@ -234,12 +234,16 @@ fn beyond_one_minute_survives_but_gaps_still_fail() {
     assert!(rejection(&meter).is_some());
 }
 
-fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::audio::Take> {
+fn record(
+    port: &mut Port,
+    job: &Request,
+    wake: &rune::Waker,
+    mut checkpoint: crate::history::Checkpoint,
+) -> Result<crate::audio::Take> {
     let cancel = &job.cancel;
     let debug = job.debug;
     let mut trace = debug.then(|| Vec::with_capacity(2640));
     let started = std::time::SystemTime::now();
-    let mut checkpoint = crate::history::Checkpoint::start(job.history.clone());
     if let Ok(mut log) = port.3.journal.lock() {
         log.start(debug);
     }
@@ -470,12 +474,15 @@ pub(super) fn run(
                 wake();
             }
             if released && (sample.raw >= 0.3 || job.transport.load(Ordering::Relaxed) == 1) {
-                if job.cancel.load(Ordering::Relaxed) || job.events.send(Capture::Started).is_err()
+                let checkpoint = crate::history::Checkpoint::start(job.history.clone());
+                if job.cancel.load(Ordering::Relaxed)
+                    || job.events.send(Capture::Started(checkpoint.id)).is_err()
                 {
+                    checkpoint.discard(job.history.as_deref());
                     break Err("Abgebrochen");
                 }
                 wake();
-                break record(port, &job, wake);
+                break record(port, &job, wake, checkpoint);
             }
             std::thread::sleep(Duration::from_millis(12));
         };

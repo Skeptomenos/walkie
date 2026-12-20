@@ -1,5 +1,6 @@
 //! Temporary, local-only clipboard for applications that need a native paste.
 //! All calls run on the UI thread, including restoration while Walkie is hidden.
+use crate::diagnostics::{Event, Trace};
 use objc2::{
     AnyThread, DefinedClass, define_class, msg_send,
     rc::Retained,
@@ -10,7 +11,7 @@ use objc2_app_kit::{
     NSPasteboardType, NSPasteboardWriting,
 };
 use objc2_foundation::{NSArray, NSObject, NSString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::{
     cell::RefCell,
     time::{Duration, Instant},
@@ -21,6 +22,8 @@ type Items = Retained<NSArray<ProtocolObject<dyn NSPasteboardWriting>>>;
 type Result<T> = std::result::Result<T, &'static str>;
 
 struct Restore {
+    log: Option<Trace>,
+    offered: Instant,
     original: Items,
     version: isize,
     due: Instant,
@@ -30,7 +33,7 @@ struct Restore {
 // Adapted from Hex v3.8.1 src/paste/macos/promise.rs (see LICENSE).
 struct Payload {
     text: String,
-    read: AtomicBool,
+    read: OnceLock<Instant>,
 }
 define_class!(
     #[unsafe(super = NSObject)]
@@ -47,18 +50,28 @@ define_class!(
         ) {
             let payload = self.ivars();
             if item.setString_forType(&NSString::from_str(&payload.text), kind) {
-                payload.read.store(true, Ordering::Release);
+                payload.read.get_or_init(Instant::now);
             }
         }
     }
 );
 
 impl Restore {
+    fn report(&self, restore: &'static str) {
+        if let Some(log) = &self.log {
+            let read_ms = self
+                .provider
+                .as_ref()
+                .and_then(|p| p.ivars().read.get())
+                .map(|at| at.saturating_duration_since(self.offered).as_millis());
+            log.record(Event::Clipboard { read_ms, restore });
+        }
+    }
     fn delay(&self, now: Instant) -> Option<Duration> {
         let left = self.due.checked_duration_since(now)?;
         if let Some(provider) = &self.provider {
             // A clipboard manager may read before the actual target.
-            if provider.ivars().read.load(Ordering::Acquire) {
+            if provider.ivars().read.get().is_some() {
                 return left.checked_sub(Duration::from_millis(1500));
             }
             return Some(left.min(Duration::from_millis(50)));
@@ -99,12 +112,15 @@ fn snapshot(board: &NSPasteboard) -> Result<Items> {
 
 fn restore(board: &NSPasteboard, old: Restore) -> Result<()> {
     if board.changeCount() != old.version {
+        old.report("new_copy");
         return Ok(());
     }
     board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
     if old.original.is_empty() || board.writeObjects(&old.original) {
+        old.report("restored");
         Ok(())
     } else {
+        old.report("failed");
         Err(BUSY)
     }
 }
@@ -114,6 +130,7 @@ fn offer(
     pending: &mut Option<Restore>,
     text: &str,
     live: bool,
+    log: Option<&Trace>,
     check: impl Fn() -> Result<()>,
     post: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
@@ -143,7 +160,7 @@ fn offer(
     let provider = if live {
         let allocated = WalkiePasteText::alloc().set_ivars(Payload {
             text: text.to_owned(),
-            read: AtomicBool::new(false),
+            read: OnceLock::new(),
         });
         // SAFETY: the provider inherits NSObject's initializer and owns its payload.
         let provider: Retained<WalkiePasteText> = unsafe { msg_send![super(allocated), init] };
@@ -175,6 +192,7 @@ fn offer(
     }
     let cleared =
         board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+    let offered = Instant::now();
     let written = board.writeObjects(&items);
     let version = board.changeCount();
     // A competing clipboard owner wins, even while the target is pasting.
@@ -182,12 +200,20 @@ fn offer(
         return Err(BUSY);
     }
     let mut state = Restore {
+        offered,
+        log: log.cloned(),
         provider,
         original,
         version,
         due: Instant::now(),
     };
-    *pending = None;
+    if let Some(old) = pending.take() {
+        old.report(if before == old.version {
+            "chained"
+        } else {
+            "new_copy"
+        });
+    }
     let result = check().and_then(|_| {
         if written && board.changeCount() == version {
             post()
@@ -201,28 +227,16 @@ fn offer(
     }
     state.due = Instant::now() + Duration::from_millis(if live { 2000 } else { 500 });
     *pending = Some(state);
+    if let Some(log) = log {
+        log.record(Event::Dispatched { live });
+    }
     Ok(())
-}
-
-pub fn send_live(
-    text: &str,
-    check: impl Fn() -> Result<()>,
-    post: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    PENDING.with_borrow_mut(|pending| {
-        offer(
-            &NSPasteboard::generalPasteboard(),
-            pending,
-            text,
-            true,
-            check,
-            post,
-        )
-    })
 }
 
 pub fn send(
     text: &str,
+    live: bool,
+    log: Option<&Trace>,
     check: impl Fn() -> Result<()>,
     post: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
@@ -231,7 +245,8 @@ pub fn send(
             &NSPasteboard::generalPasteboard(),
             pending,
             text,
-            false,
+            live,
+            log,
             check,
             post,
         )
@@ -242,7 +257,7 @@ pub fn live_read() -> bool {
     PENDING.with_borrow(|slot| {
         slot.as_ref()
             .and_then(|r| r.provider.as_ref())
-            .is_some_and(|p| p.ivars().read.load(Ordering::Acquire))
+            .is_some_and(|p| p.ivars().read.get().is_some())
     })
 }
 
@@ -275,7 +290,16 @@ mod tests {
         let kind = NSString::from_str("public.utf8-plain-text");
         assert!(b.setString_forType(&NSString::from_str("before"), &kind));
         let mut pending = None;
-        offer(&b, &mut pending, "Hallo 🎤", true, || Ok(()), || Ok(())).unwrap();
+        offer(
+            &b,
+            &mut pending,
+            "Hallo 🎤",
+            true,
+            None,
+            || Ok(()),
+            || Ok(()),
+        )
+        .unwrap();
         let old = pending.as_ref().unwrap();
         let late = old.due - Duration::from_millis(250);
         assert!(old.delay(late).is_some());
@@ -301,6 +325,7 @@ mod tests {
             &mut pending,
             "draft",
             false,
+            None,
             || {
                 if b.changeCount() == version {
                     Ok(())
@@ -327,7 +352,16 @@ mod tests {
         put(&kind, "first");
         put(&rich, "<b>first</b>");
         let mut pending = None;
-        offer(&b, &mut pending, "second", false, || Ok(()), || Ok(())).unwrap();
+        offer(
+            &b,
+            &mut pending,
+            "second",
+            false,
+            None,
+            || Ok(()),
+            || Ok(()),
+        )
+        .unwrap();
         restore(&b, pending.take().unwrap()).unwrap();
         assert_eq!(b.stringForType(&rich).unwrap().to_string(), "<b>first</b>");
         assert_eq!(b.stringForType(&kind).unwrap().to_string(), "first");
@@ -337,6 +371,7 @@ mod tests {
                 &mut pending,
                 "no",
                 false,
+                None,
                 || {
                     b.clearContents();
                     put(&kind, "changed");
@@ -353,7 +388,7 @@ mod tests {
             "dummy",
         );
         let before = b.changeCount();
-        assert!(offer(&b, &mut pending, "no", false, || Ok(()), || panic!()).is_err());
+        assert!(offer(&b, &mut pending, "no", false, None, || Ok(()), || panic!()).is_err());
         assert_eq!(b.changeCount(), before);
         b.clearContents();
     }
@@ -369,12 +404,16 @@ mod tests {
         let read = || b.stringForType(&kind).unwrap().to_string();
         let mut pending = None;
         copy("original");
+        let root = std::env::temp_dir().join(format!("walkie-board-{}", crate::history::now()));
+        std::fs::create_dir(&root).unwrap();
+        let log = Trace::new(Some(&root), 42);
         for text in ["one", "two"] {
             offer(
                 &b,
                 &mut pending,
                 text,
                 false,
+                log.as_ref(),
                 || Ok(()),
                 || {
                     assert_eq!(read(), text);
@@ -385,7 +424,16 @@ mod tests {
         }
         restore(&b, pending.take().unwrap()).unwrap();
         assert_eq!(read(), "original");
-        offer(&b, &mut pending, "three", false, || Ok(()), || Ok(())).unwrap();
+        offer(
+            &b,
+            &mut pending,
+            "three",
+            false,
+            log.as_ref(),
+            || Ok(()),
+            || Ok(()),
+        )
+        .unwrap();
         copy("new");
         restore(&b, pending.take().unwrap()).unwrap();
         assert_eq!(read(), "new");
@@ -395,12 +443,32 @@ mod tests {
                 &mut pending,
                 "four",
                 false,
+                log.as_ref(),
                 || Ok(()),
                 || Err("lost focus")
             )
             .is_err()
         );
         assert_eq!(read(), "new");
+        let file = std::fs::read_dir(root.join("Diagnostics"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let rows = std::fs::read_to_string(file).unwrap();
+        let statuses: Vec<_> = rows
+            .lines()
+            .filter_map(|s| {
+                serde_json::from_str::<serde_json::Value>(s).unwrap()["data"]
+                    .get("restore")
+                    .cloned()
+            })
+            .collect();
+        assert_eq!(statuses, ["chained", "restored", "new_copy", "restored"]);
+        assert_eq!(rows.matches("dispatched").count(), 3);
+        assert!(!rows.contains("four"));
+        std::fs::remove_dir_all(root).unwrap();
         b.clearContents();
     }
 }

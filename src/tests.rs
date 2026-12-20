@@ -65,7 +65,11 @@ impl Field {
             Err(focus::CHANGED)
         }
     }
-    pub fn insert(&self, text: &str) -> Result<(), &'static str> {
+    pub fn insert(
+        &self,
+        text: &str,
+        _log: Option<&diagnostics::Trace>,
+    ) -> Result<(), &'static str> {
         self.check()?;
         INSERTIONS.with_borrow_mut(|log| log.push(text.to_string()));
         if MISSING_RECEIPT.replace(false) {
@@ -224,7 +228,7 @@ fn orange_double_toggles_without_return() {
         assert!(BUTTONS.take().is_empty());
         if base == 0 {
             assert_eq!(s.transport.load(Relaxed), 1);
-            tx.send(monitor::Capture::Started).unwrap();
+            tx.send(monitor::Capture::Started(1)).unwrap();
             assert!(s.sync_grip());
         }
     }
@@ -248,7 +252,7 @@ fn gray_hold_starts_and_next_press_stops_without_pasting() {
     physical(&mut s, now, 30, Some(2));
     physical(&mut s, now, 670, None);
     assert_eq!(s.transport.load(Relaxed), 1);
-    tx.send(monitor::Capture::Started).unwrap();
+    tx.send(monitor::Capture::Started(1)).unwrap();
     assert!(s.sync_grip());
     physical(&mut s, now, 800, None);
     physical(&mut s, now, 900, Some(2));
@@ -266,7 +270,7 @@ fn start_take(s: &mut State) -> mpsc::Sender<monitor::Capture> {
         ready: true,
         active: false,
     });
-    tx.send(monitor::Capture::Started).unwrap();
+    tx.send(monitor::Capture::Started(1)).unwrap();
     assert!(s.sync_grip());
     tx
 }
@@ -827,7 +831,7 @@ fn waveform_tracks_only_the_current_take() {
         ..Default::default()
     };
     s.envelope.push_back(999);
-    tx.send(monitor::Capture::Started).unwrap();
+    tx.send(monitor::Capture::Started(1)).unwrap();
     assert!(s.poll_standby());
     assert!(s.envelope.is_empty());
     let live = monitor::Twin {
@@ -1115,7 +1119,7 @@ fn grip_alone_starts_and_appends_at_selected_target() {
         if matches!(s.phase, Phase::Idle) {
             s.down(&key("s"));
         }
-        tx.send(monitor::Capture::Started).unwrap();
+        tx.send(monitor::Capture::Started(1)).unwrap();
         assert!(s.sync_grip());
         tx.send(monitor::Capture::Finished(Ok(audio::Take {
             pcm: vec![1, 2],
@@ -1145,7 +1149,7 @@ fn usb_grip_freezes_target_and_stops_at_draft() {
         ..Default::default()
     };
     tx.send(monitor::Capture::Ready).unwrap();
-    tx.send(monitor::Capture::Started).unwrap();
+    tx.send(monitor::Capture::Started(1)).unwrap();
     assert!(s.poll_usb());
     s.down(&key("s"));
     s.down(&key("d"));

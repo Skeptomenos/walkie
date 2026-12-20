@@ -4,7 +4,7 @@
 
 Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). Squeeze the EP-2350 grip, speak, then release to insert text at the cursor in a supported editor. [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. Audio and controls travel over one USB-C cable.
 
-**Preview 0.2.3.** Walkie keeps the last ten dictations on your Mac, including original USB audio. See [History](#history) for retention and deletion. Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session and click the transcript area on the Microphone tab before speaking. Live session delivery and the global shortcut still need testing.
+**Preview 0.3.0.** Walkie keeps the last ten dictations on your Mac, including original USB audio. [Local diagnostics](#local-diagnostics) run even with DBG off. Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session and click the transcript area on the Microphone tab before speaking. Live session delivery and the global shortcut still need testing.
 
 <p align="center">
   <img src="docs/images/idle.png" width="46%" alt="Walkie in local mode, showing the FX-MIC and three controls">
@@ -16,7 +16,7 @@ Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anom
 
 ## Try your first recording
 
-**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.3), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
+**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.3.0), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
 ### Background dictation
 
@@ -123,6 +123,14 @@ Walkie pads short USB timing gaps (16 or 32 blocks) with silence for Hex only, u
 ### History
 
 Walkie keeps the last ten dictations in `~/Library/Application Support/Walkie/History`, including original USB audio, text, destination app and diagnostics. These files are local and unencrypted. Select **History** to listen, copy, transcribe again, insert into the displayed editor or delete a take. The optional age limit (1, 7 or 30 days) can remove entries sooner. DBG and RAW exports are independent.
+
+### Local diagnostics
+
+If a dictation did not arrive as intended, select it in **History → Paste failed**. You can remove the flag. Neither action repeats a paste. Check the destination before trying again.
+
+Walkie keeps operational events in `~/Library/Application Support/Walkie/History/Diagnostics` independently of the ten recordings. These local, unencrypted files include timestamps, app names, input statistics, text lengths, processing times, insertion methods, clipboard and cursor observations, error categories and feedback. They exclude audio, transcripts, clipboard contents, window titles and URLs. Walkie sends no diagnostics. On launch and when writing, it removes old files to keep at most 30 UTC days and 20 MB. Deleting a recording leaves these events intact. To clear them, quit Walkie and remove the Diagnostics folder.
+
+Run `~/Applications/Walkie.app/Contents/MacOS/walkie --diagnostics` for a summary by app and method. Adjust the path if installed elsewhere. A clipboard read may come from a clipboard manager. A matching cursor movement provides evidence of delivery, but cannot prove the text was correct. The percentage counts confirmed attempts, with user flags taking precedence. Local drafts, retries and recordings without output do not count toward that percentage.
 
 USB audio is checkpointed during recording. After interruption, the saved portion can be shorter than the take. Check the target before inserting again if delivery was uncertain. Restarting or transcribing again never sends text. Native Hex recordings provide text only.
 

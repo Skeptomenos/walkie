@@ -83,6 +83,11 @@ impl Language {
             "Löschen" => "Delete",
             "Anhören" => "Listen",
             "Neu transkribieren" => "Transcribe again",
+            "Einfügen fehlgeschlagen" => "Paste failed",
+            "Lokal · Diagnose separat bis zu 30 Tage · 20 MB" => {
+                "Local · Separate diagnostics up to 30 days · 20 MB"
+            }
+            "Fehlermarkierung entfernen" => "Remove failure flag",
             "Neu transkribiert" => "Transcribed again",
             "Nicht transkribiert" => "Not transcribed",
             "Unterbrochen" => "Interrupted",

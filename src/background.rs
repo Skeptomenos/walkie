@@ -1,4 +1,5 @@
 use super::{Key, KeyEvent, Language, Phase, State, audio, controls, focus, indicator};
+use crate::diagnostics::{self, App as TargetApp, Event, Trace};
 #[cfg(test)]
 pub(super) use crate::tests::Field;
 #[cfg(not(test))]
@@ -9,6 +10,20 @@ use rune::{
     ScreenEdge, ShortcutPhase,
 };
 use std::time::{Duration, Instant};
+struct Receipt {
+    field: Field,
+    units: usize,
+    next: Instant,
+    end: Instant,
+    log: Option<Trace>,
+}
+impl Receipt {
+    fn finish(&mut self, confirmed: bool, reason: &'static str) {
+        if let Some(log) = self.log.take() {
+            log.record(Event::Receipt { confirmed, reason });
+        }
+    }
+}
 
 const SHORTCUT: &str = "ctrl+alt+shift+r";
 
@@ -28,7 +43,8 @@ pub(super) struct Background {
     pub style: indicator::Style,
     indicator: Option<OverlayHandle<Indicator>>,
     clear_at: Option<Instant>,
-    receipt: Option<(Field, usize, Instant, Instant)>,
+    receipt: Option<Receipt>,
+    pub trace_log: Option<Trace>,
     shortcut_processing: bool,
     pub(super) active: bool,
     pub(super) hidden: bool,
@@ -91,10 +107,21 @@ impl Background {
             self.destination = Some(Err(crate::history::REVIEW));
         }
     }
-    fn trace(&mut self, stage: &str, error: Option<&str>) {
+    fn trace(&mut self, stage: &'static str, error: Option<&str>) {
         self.trace_field(stage, error, None);
     }
-    fn trace_field(&mut self, stage: &str, error: Option<&str>, field: Option<&Field>) {
+    fn trace_field(&mut self, stage: &'static str, error: Option<&str>, field: Option<&Field>) {
+        if let (Some(log), Some(error)) = (&self.trace_log, error) {
+            log.record(Event::Blocked {
+                stage,
+                reason: diagnostics::reason(error),
+                ax: if error == focus::UNSUPPORTED || error == focus::PERMISSION {
+                    focus::ax_stage()
+                } else {
+                    None
+                },
+            });
+        }
         let Some(rows) = &mut self.diagnostics else {
             return;
         };
@@ -145,7 +172,11 @@ impl Background {
         let prepared = field.prepare_delivery();
         self.trace_field("prepare", prepared.as_ref().err().copied(), Some(&field));
         prepared?;
-        let result = field.insert(text);
+        #[cfg(not(test))]
+        if let Some(log) = &self.trace_log {
+            log.record(field.method(text));
+        }
+        let result = field.insert(text, self.trace_log.as_ref());
         self.trace_field("insert", result.as_ref().err().copied(), Some(&field));
         result?;
         if self.using_memory {
@@ -153,12 +184,13 @@ impl Background {
         }
         if field.shortcut_only() {
             let now = Instant::now();
-            self.receipt = Some((
+            self.receipt = Some(Receipt {
                 field,
-                text.encode_utf16().count(),
-                now + Duration::from_millis(55),
-                now + Duration::from_millis(390),
-            ));
+                units: text.encode_utf16().count(),
+                log: self.trace_log.clone(),
+                next: now + Duration::from_millis(55),
+                end: now + Duration::from_millis(390),
+            });
         } else {
             self.undo = Some((field, text.to_owned()));
         }
@@ -188,7 +220,7 @@ impl Background {
                     if action == 2 {
                         self.insert_transcript(Ok(field), text)
                     } else {
-                        field.insert(text)
+                        field.insert(text, None)
                     }
                 }
                 _ => {
@@ -219,7 +251,9 @@ impl Background {
     }
 
     fn show(&mut self, lang: Language, mode: Mode) {
-        self.receipt = None;
+        if let Some(mut pending) = self.receipt.take() {
+            pending.finish(false, "interrupted");
+        }
         self.clear_at = match mode {
             Mode::Inserted | Mode::Posted => Some(Instant::now() + Duration::from_millis(360)),
             Mode::Notice(_) => Some(Instant::now() + Duration::from_millis(750)),
@@ -299,6 +333,12 @@ impl Background {
         #[cfg(not(test))]
         {
             self.target_name = self.target_label();
+            if let Some(log) = &self.trace_log {
+                log.record(Event::Start {
+                    app: TargetApp::from_bundle_name(&self.target_name),
+                    remembered: self.using_memory,
+                });
+            }
         }
         self.trace(
             "capture",
@@ -563,6 +603,15 @@ pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
             tx.wake_after(Duration::from_millis(16));
         } else if let Some((id, field, _)) = s.background.replay.take() {
             if let Some(mut e) = s.history.rows.iter().find(|e| e.id == id).cloned() {
+                #[cfg(not(test))]
+                let app = TargetApp::from_bundle_name(&field.app_name());
+                #[cfg(test)]
+                let app = TargetApp::from_bundle_name("fixture");
+                let attempt = e.begin_replay();
+                s.background.trace_log = Trace::new(s.history.root.as_deref(), attempt);
+                if let Some(log) = &s.background.trace_log {
+                    log.record(Event::Replay { app, original: id });
+                }
                 let result = if s.background.suspended() || !field.frontmost() {
                     Err(focus::CHANGED)
                 } else {
@@ -571,6 +620,16 @@ pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
                     s.background.using_memory = false;
                     result
                 };
+                if let Some(log) = s.background.trace_log.take() {
+                    log.record(Event::Result {
+                        outcome: if result.is_ok() {
+                            diagnostics::Outcome::Inserted
+                        } else {
+                            diagnostics::Outcome::Recovery
+                        },
+                        reason: result.err().map(diagnostics::reason),
+                    });
+                }
                 let note = match result {
                     Ok(()) => {
                         s.desktop.last = e.text.clone();
@@ -623,16 +682,27 @@ pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
     // USB wakes stop while Hex works, so also schedule a hidden-window wake.
     let bg = &mut s.background;
     // Read only: a posted shortcut must never trigger a second insertion.
-    if let Some((field, units, next, end)) = &mut bg.receipt {
+    if let Some(receipt) = &mut bg.receipt {
         let now = Instant::now();
-        if now < *next {
-            tx.wake_after(*next - now);
-        } else if crate::paste::live_read() && field.paste_confirmed(*units) {
+        if now < receipt.next {
+            tx.wake_after(receipt.next - now);
+        } else if crate::paste::live_read() && receipt.field.paste_confirmed(receipt.units) {
+            receipt.finish(true, "caret_advanced");
             bg.show(s.desktop.language, Mode::Inserted);
-        } else if now >= *end || !field.frontmost() {
+        } else if now >= receipt.end || !receipt.field.frontmost() {
+            receipt.finish(
+                false,
+                if now < receipt.end {
+                    "focus_changed"
+                } else if crate::paste::live_read() {
+                    "caret_unverified"
+                } else {
+                    "no_read_yet"
+                },
+            );
             bg.show(s.desktop.language, Mode::Posted);
         } else {
-            *next = now + Duration::from_millis(70);
+            receipt.next = now + Duration::from_millis(70);
             tx.wake_after(Duration::from_millis(70));
         }
     }

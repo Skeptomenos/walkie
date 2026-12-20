@@ -228,6 +228,21 @@ pub(in crate::ui) fn history_page(s: &State, width: f32) -> El {
             );
         }
         detail = detail.child(screen);
+        if !e.text.is_empty() {
+            detail = detail.child(
+                key(
+                    lang.text(if e.failed_paste {
+                        "Fehlermarkierung entfernen"
+                    } else {
+                        "Einfügen fehlgeschlagen"
+                    }),
+                    Action::Feedback,
+                    true,
+                )
+                .w_full()
+                .fill(if e.failed_paste { accent() } else { paper() }),
+            );
+        }
         let play = if h.playing.is_some() {
             "Stopp"
         } else {
@@ -347,7 +362,7 @@ pub(in crate::ui) fn history_page(s: &State, width: f32) -> El {
         );
     } else {
         let note = if h.note.is_empty() {
-            "Lokal gespeichert · Kein automatischer Versand"
+            "Lokal · Diagnose separat bis zu 30 Tage · 20 MB"
         } else {
             &h.note
         };

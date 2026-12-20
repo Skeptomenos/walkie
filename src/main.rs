@@ -3,6 +3,7 @@ mod audio;
 mod background;
 mod battery;
 mod controls;
+mod diagnostics;
 #[cfg_attr(test, allow(dead_code))]
 mod focus;
 mod history;
@@ -18,6 +19,7 @@ mod targets;
 mod usb_meter;
 
 use audio::lab::Report;
+use diagnostics::Outcome;
 use language::Language;
 use rune::{AppSpec, Color, Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, col, row, text};
 use std::sync::mpsc::{self, Receiver};
@@ -302,13 +304,20 @@ impl State {
         };
         match session.events.try_recv() {
             Ok(monitor::Capture::Ready) => session.ready = true,
-            Ok(monitor::Capture::Started) => {
+            Ok(monitor::Capture::Started(id)) => {
                 session.active = true;
                 self.history.stop();
                 self.background.diagnostics = self.debug.then(Vec::new);
+                self.background.trace_log =
+                    diagnostics::Trace::new(self.history.root.as_deref().filter(|_| !self.raw), id);
                 if !self.raw && self.background.has_external_target() {
                     self.refresh_permission();
                     self.background.begin(self.desktop.language);
+                } else if let Some(log) = &self.background.trace_log {
+                    log.record(diagnostics::Event::Start {
+                        app: diagnostics::App::from_bundle_name("Walkie"),
+                        remembered: false,
+                    });
                 }
                 self.envelope.clear();
                 self.desktop.select_draft = false;
@@ -348,7 +357,7 @@ impl State {
         loop {
             match session.events.try_recv() {
                 Ok(monitor::Capture::Ready) => session.ready = true,
-                Ok(monitor::Capture::Started) => session.active = true,
+                Ok(monitor::Capture::Started(_)) => session.active = true,
                 Ok(monitor::Capture::Level(peak, twin)) => {
                     self.background.peak(peak);
                     if self.envelope.len() == 52 {
@@ -399,6 +408,12 @@ impl State {
                         _ => "USB getrennt",
                     };
                     let before = self.history.rows.first().map(|e| e.id);
+                    if let Some(log) = self.background.trace_log.take() {
+                        log.record(diagnostics::Event::Result {
+                            outcome: Outcome::UsbError,
+                            reason: Some(diagnostics::reason(reason)),
+                        });
+                    }
                     self.history.reload();
                     let recovered = self.history.rows.first().is_some_and(|e| {
                         Some(e.id) != before && e.audio && e.status == "Unterbrochen"
@@ -545,6 +560,12 @@ impl State {
             event => event,
         };
         if matches!(event, ResultEvent::Interrupted) {
+            if let Some(log) = self.background.trace_log.take() {
+                log.record(diagnostics::Event::Result {
+                    outcome: Outcome::Interrupted,
+                    reason: None,
+                });
+            }
             self.history.reload();
             self.background.cancel();
             self.message = "Vorgang unterbrochen".into();
@@ -570,33 +591,33 @@ impl State {
     fn complete_usb(&mut self, done: audio::Completed) {
         let recovery = self.background.recovery.len();
         let outcome = match &done.output {
-            audio::Output::Raw(Ok(_), _) => "raw_saved",
+            audio::Output::Raw(Ok(_), _) => Outcome::RawSaved,
             audio::Output::Transcript(Ok(t)) if !t.trim().is_empty() => {
                 if self.background.live_paste() {
-                    "shortcut"
+                    Outcome::Shortcut
                 } else if self.background.in_progress() {
-                    "inserted"
+                    Outcome::Inserted
                 } else {
-                    "local_draft"
+                    Outcome::LocalDraft
                 }
             }
-            _ => "no_output",
+            _ => Outcome::NoOutput,
         };
         self.finish_usb(done.output);
         let diagnostics = self.background.diagnostics.take().unwrap_or_default();
         let outcome = if self.background.recovery.len() > recovery {
-            "recovery"
+            Outcome::Recovery
         } else {
             outcome
         };
         let status = match outcome {
-            "shortcut" => "⌘V ausgelöst",
-            "recovery" => "Entwurf",
-            "local_draft" => "Lokal",
-            "inserted" => "Eingefügt",
+            Outcome::Shortcut => "⌘V ausgelöst",
+            Outcome::Recovery => "Entwurf",
+            Outcome::LocalDraft => "Lokal",
+            Outcome::Inserted => "Eingefügt",
             _ => "Nicht transkribiert",
         };
-        if outcome == "local_draft"
+        if outcome == Outcome::LocalDraft
             && self
                 .history
                 .active
@@ -605,9 +626,16 @@ impl State {
         {
             self.message = history::REVIEW.into();
         }
+        if let Some(log) = self.background.trace_log.take() {
+            log.record(diagnostics::Event::Result {
+                outcome,
+                reason: matches!(outcome, Outcome::Recovery | Outcome::NoOutput)
+                    .then(|| diagnostics::reason(&self.message)),
+            });
+        }
         self.history.finish(
             status,
-            if matches!(outcome, "recovery" | "no_output") {
+            if matches!(outcome, Outcome::Recovery | Outcome::NoOutput) {
                 &self.message
             } else {
                 ""
@@ -618,7 +646,7 @@ impl State {
                 !self
                     .sensors
                     .as_ref()
-                    .is_some_and(|p| p.finish_led_log(file, outcome, &diagnostics))
+                    .is_some_and(|p| p.finish_led_log(file, outcome.debug_name(), &diagnostics))
             })
         {
             if !self.message.is_empty() {
@@ -1048,6 +1076,16 @@ fn tray_menu(lang: Language, permitted: bool) -> Vec<rune::TrayItem> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--diagnostics") {
+        match diagnostics::summary() {
+            Ok(report) => print!("{report}"),
+            Err(_) => {
+                eprintln!("Walkie: cannot read local diagnostics");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     use rune::{Tray, TrayEvent, TraySpec};
     let app = rune::App::new(app()).window_options(
         rune::WindowOptions::default()

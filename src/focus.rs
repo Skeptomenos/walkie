@@ -8,6 +8,12 @@ pub const UNSUPPORTED: &str = "Kein unterstütztes Textfeld";
 pub const NOT_EMPTY: &str = "Einfügen nur in ein leeres Feld möglich";
 pub const UNCONFIRMED: &str = "Einfügen unbestätigt · Textfeld prüfen";
 type Result<T> = std::result::Result<T, &'static str>;
+thread_local! {
+    static AX_STAGE:std::cell::Cell<Option<&'static str>>=const{std::cell::Cell::new(None)};
+}
+pub fn ax_stage() -> Option<&'static str> {
+    AX_STAGE.take()
+}
 type Ref = *const c_void;
 
 #[link(name = "Carbon", kind = "framework")]
@@ -634,13 +640,16 @@ impl Field {
     }
 
     fn resolve_mode(front: i32, keys: bool, saved: Option<&Self>, live: bool) -> Result<Self> {
+        AX_STAGE.set(Some("permission"));
         if !trusted() {
             return Err(PERMISSION);
         }
+        AX_STAGE.set(Some("secure_input"));
         // SAFETY: this reads the system secure-input flag without key data.
         if unsafe { IsSecureEventInputEnabled() } != 0 {
             return Err(UNSUPPORTED);
         }
+        AX_STAGE.set(Some("active_app"));
         let active = active_pid().ok_or(CHANGED)?;
         if active != front && !(saved.is_some() && active as u32 == std::process::id()) {
             return Err(CHANGED);
@@ -651,6 +660,7 @@ impl Field {
         }
         // Application-scoped lookup also works when the system-wide element
         // returns kAXErrorCannotComplete for an otherwise accessible editor.
+        AX_STAGE.set(Some("focused_element"));
         let field = if let Some(previous) = saved
             && active != front
         {
@@ -677,12 +687,14 @@ impl Field {
                 })
                 .or_else(|e| {
                     if live {
+                        AX_STAGE.set(Some("window_fallback"));
                         application(front)?.element("AXFocusedWindow")
                     } else {
                         Err(e)
                     }
                 })?
         };
+        AX_STAGE.set(Some("element_owner"));
         let mut pid = 0;
         // SAFETY: field was type-checked; pid is a valid out parameter.
         if unsafe { AXUIElementGetPid(field.raw(), &mut pid) } != 0
@@ -692,10 +704,12 @@ impl Field {
         {
             return Err(UNSUPPORTED);
         }
+        AX_STAGE.set(Some("role"));
         let role = field.required("AXRole")?;
         let subrole = field.attribute("AXSubrole")?;
         if live {
             if subrole.as_ref() == Some(&Owned::string("AXSecureTextField")?) {
+                AX_STAGE.set(Some("secure_field"));
                 return Err(UNSUPPORTED);
             }
         } else {
@@ -707,12 +721,19 @@ impl Field {
                 .attribute(name)?
                 .map(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 }))
         };
-        if boolean("AXEnabled")? == Some(false)
-            || boolean("AXProtectedContent")? == Some(true)
-            || (!live && boolean("AXEditable")? == Some(false))
-        {
+        AX_STAGE.set(Some("enabled"));
+        if boolean("AXEnabled")? == Some(false) {
             return Err(UNSUPPORTED);
         }
+        AX_STAGE.set(Some("protected"));
+        if boolean("AXProtectedContent")? == Some(true) {
+            return Err(UNSUPPORTED);
+        }
+        AX_STAGE.set(Some("editable"));
+        if !live && boolean("AXEditable")? == Some(false) {
+            return Err(UNSUPPORTED);
+        }
+        AX_STAGE.set(Some("window"));
         let window = if live {
             let window = application(front)?.element("AXFocusedWindow")?;
             if let Ok(other) = field.element("AXWindow")
@@ -724,6 +745,7 @@ impl Field {
         } else {
             field.element("AXWindow")?
         };
+        AX_STAGE.set(Some("selection_range"));
         let caret = match field.attribute("AXSelectedTextRange")? {
             Some(value) => Element::decode_selection(value)?,
             None => {
@@ -739,9 +761,11 @@ impl Field {
                 }
             }
         };
+        AX_STAGE.set(Some("selected_text"));
         if !keys && caret.length != 0 {
             return Err(UNSUPPORTED);
         }
+        AX_STAGE.set(Some("write_method"));
         // Only live dictation can address the window without a known editor.
         // Keep OpenCode's attachment-preserving path when its composer is visible.
         let write = if live
@@ -773,6 +797,7 @@ impl Field {
         } else {
             write
         };
+        AX_STAGE.set(Some("remembered_content"));
         let content = if saved.is_some() {
             if caret.location < 0 || caret.length != 0 {
                 return Err(UNSUPPORTED);
@@ -781,6 +806,7 @@ impl Field {
         } else {
             None
         };
+        AX_STAGE.set(None);
         Ok(Self {
             pid,
             window,
@@ -893,7 +919,22 @@ impl Field {
         }
     }
 
-    pub fn insert(&self, text: &str) -> Result<()> {
+    pub fn method(&self, text: &str) -> crate::diagnostics::Event {
+        let method = match self.write {
+            Write::Live => "command_v_live",
+            Write::Paste => "command_v",
+            Write::Composer(_) if text.contains(['\t', '\n', '\r']) => "command_v",
+            Write::Composer(_) => "composer",
+            Write::Selection => "ax_selection",
+            Write::EmptyValue => "ax_value",
+            Write::KeyOnly => "key",
+        };
+        crate::diagnostics::Event::Method {
+            method,
+            caret: self.caret.location >= 0,
+        }
+    }
+    pub fn insert(&self, text: &str, log: Option<&crate::diagnostics::Trace>) -> Result<()> {
         if text.is_empty()
             || text
                 .chars()
@@ -903,14 +944,16 @@ impl Field {
         }
         if self.shortcut_only() {
             let shortcut = self.prepare_key(9, 1 << 20, &[])?;
-            return crate::paste::send_live(
+            return crate::paste::send(
                 text,
+                true,
+                log,
                 || self.check(),
                 || shortcut.dispatch_paced(std::time::Duration::from_millis(3)),
             );
         }
         if self.write == Write::Paste {
-            return self.paste(text);
+            return self.paste(text, log);
         }
         if let Write::Composer(units) = &self.write {
             let at = self.caret.location as usize;
@@ -918,7 +961,10 @@ impl Field {
             let expected: Vec<_> = expected.encode_utf16().collect();
             let insertion = &expected[at..end as usize];
             if insertion.iter().any(|u| matches!(u, 9 | 10 | 13)) {
-                return self.paste(&String::from_utf16(insertion).map_err(|_| UNSUPPORTED)?);
+                return self.paste(
+                    &String::from_utf16(insertion).map_err(|_| UNSUPPORTED)?,
+                    log,
+                );
             }
             // A single text event preserves rich editor objects. Key code 0
             // is never Return. Do not retry if delivery cannot be confirmed.
@@ -959,10 +1005,10 @@ impl Field {
         Err(UNCONFIRMED)
     }
 
-    fn paste(&self, text: &str) -> Result<()> {
+    fn paste(&self, text: &str, log: Option<&crate::diagnostics::Trace>) -> Result<()> {
         self.check()?;
         let paste = self.prepare_key(9, 1 << 20, &[])?;
-        crate::paste::send(text, || self.check(), || paste.dispatch())?;
+        crate::paste::send(text, false, log, || self.check(), || paste.dispatch())?;
         // Dispatch is not evidence that an editor accepted the text. Do not
         // issue a second write. Keep the transcript recoverable on uncertainty.
         if self.caret.location >= 0 {

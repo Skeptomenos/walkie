@@ -1,4 +1,5 @@
 //! Private, bounded recovery store. Entries never contain a live editor handle.
+use crate::diagnostics::{self, App, Event, Trace};
 use crate::{Phase, State, audio};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,7 +20,7 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_micros() as u64
 }
-fn folder() -> io::Result<PathBuf> {
+pub(crate) fn folder() -> io::Result<PathBuf> {
     let root = std::env::home_dir()
         .ok_or_else(|| io::Error::other("HOME"))?
         .join("Library/Application Support/Walkie/History");
@@ -121,6 +122,10 @@ impl Drop for Checkpoint {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Entry {
     #[serde(default)]
+    pub replay_id: Option<u64>,
+    #[serde(default)]
+    pub failed_paste: bool,
+    #[serde(default)]
     pub review: bool,
     pub id: u64,
     pub target: String,
@@ -136,6 +141,12 @@ pub struct Entry {
     pub waveform: Vec<u8>,
 }
 impl Entry {
+    pub fn begin_replay(&mut self) -> u64 {
+        let id = now().max(self.replay_id.unwrap_or(self.id).saturating_add(1));
+        self.replay_id = Some(id);
+        self.failed_paste = false;
+        id
+    }
     #[cfg(not(test))]
     pub fn process(mut take: audio::Take, raw: bool, root: Option<PathBuf>) -> crate::ResultEvent {
         if raw {
@@ -151,8 +162,24 @@ impl Entry {
         let mut saved = root
             .as_ref()
             .is_some_and(|dir| entry.capture(dir, &take.pcm).is_ok());
+        let log = Trace::new(root.as_deref(), entry.id);
+        if let Some(log) = &log {
+            log.record(Event::Audio {
+                gaps: entry.gaps,
+                peak: entry.peak,
+                duration_ms: (entry.duration * 1000.) as u64,
+            });
+        }
+        let started = std::time::Instant::now();
         let done = audio::process(take, false);
         if let audio::Output::Transcript(result) = &done.output {
+            if let Some(log) = log {
+                log.record(Event::Hex {
+                    ms: started.elapsed().as_millis(),
+                    chars: result.as_ref().map_or(0, |t| t.chars().count()),
+                    error: result.as_ref().err().map(|e| diagnostics::reason(e)),
+                });
+            }
             match result {
                 Ok(text) => {
                     entry.text = text.clone();
@@ -334,6 +361,7 @@ impl History {
                     .and_then(|v| v.parse().ok())
                     .filter(|n| matches!(n, 1 | 7 | 30))
                     .unwrap_or(0);
+                diagnostics::prune(&dir);
                 self.root = Some(dir);
                 self.reload();
             }
@@ -409,6 +437,23 @@ impl History {
                     .cloned()
                     .unwrap_or_else(|| "Keine Sprache erkannt".into());
             }
+        }
+        if let Some(log) = Trace::new(self.root.as_deref(), entry.id) {
+            log.record(Event::Start {
+                app: App::from_bundle_name("Hex"),
+                remembered: false,
+            });
+            log.record(Event::Native {
+                duration_ms: (duration * 1000.) as u64,
+            });
+            log.record(Event::Result {
+                outcome: if entry.text.is_empty() {
+                    diagnostics::Outcome::HexError
+                } else {
+                    diagnostics::Outcome::LocalDraft
+                },
+                reason: (!entry.error.is_empty()).then(|| diagnostics::reason(&entry.error)),
+            });
         }
         self.commit(entry);
     }
@@ -506,6 +551,11 @@ impl History {
                 }
                 Err(_) => self.note = "Vorgang unterbrochen".into(),
                 Ok((id, result)) => {
+                    if let Some(log) = Trace::new(self.root.as_deref(), id) {
+                        log.record(Event::Retry {
+                            ok: result.as_ref().is_ok_and(|s| !s.trim().is_empty()),
+                        });
+                    }
                     if let Some(mut e) = self.rows.iter().find(|e| e.id == id).cloned() {
                         match result {
                             Ok(text) if !text.trim().is_empty() => {
@@ -597,6 +647,60 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+    #[test]
+    fn replay_feedback_survives_restart_without_flagging_the_original() {
+        let sandbox = Sandbox::new();
+        let mut state = State {
+            history: sandbox.reopen(),
+            ..Default::default()
+        };
+        let mut entry = Entry {
+            id: now(),
+            text: "fixture".into(),
+            status: "Eingefügt".into(),
+            failed_paste: true,
+            ..Default::default()
+        };
+        let original = entry.id;
+        let attempt = entry.begin_replay();
+        assert_ne!(original, attempt);
+        assert!(!entry.failed_paste);
+        state.history.commit(entry);
+        for expected in [true, false] {
+            state.history_action(Action::Feedback);
+            state.history = sandbox.reopen();
+            assert_eq!(state.history.rows[0].failed_paste, expected);
+        }
+        let file = fs::read_dir(sandbox.0.join("Diagnostics"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let events = fs::read_to_string(file).unwrap();
+        assert_eq!(events.lines().count(), 2);
+        for row in events.lines() {
+            let row: serde_json::Value = serde_json::from_str(row).unwrap();
+            assert_eq!(row["id"], attempt);
+        }
+        state.history_action(Action::Delete);
+        state.history_action(Action::Delete);
+        assert!(sandbox.reopen().rows.is_empty());
+        assert!(sandbox.0.join("Diagnostics").is_dir());
+    }
+    #[test]
+    fn native_failure_leaves_only_classified_diagnostics() {
+        let sandbox = Sandbox::new();
+        let mut h = sandbox.reopen();
+        h.native(&Err("secret https://example.invalid".into()));
+        let dir = sandbox.0.join("Diagnostics");
+        assert!(dir.is_dir(), "no persistent diagnostics");
+        let file = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+        let log = fs::read_to_string(file).unwrap();
+        assert!(log.contains("hex_error"));
+        assert!(!log.contains("secret"));
+        assert!(!log.contains("https"));
     }
     #[test]
     fn damaged_audio_is_never_passed_to_hex() {
@@ -733,6 +837,7 @@ fn read_audio(file: &Path) -> io::Result<Vec<u8>> {
 
 #[derive(Clone, Copy)]
 pub enum Action {
+    Feedback,
     Play,
     Retry,
     Insert,
@@ -782,6 +887,21 @@ impl State {
             return;
         };
         match action {
+            Action::Feedback if !e.text.is_empty() => {
+                let mut e = e;
+                e.failed_paste = !e.failed_paste;
+                if let Some(log) = Trace::new(h.root.as_deref(), e.replay_id.unwrap_or(e.id))
+                    && log
+                        .write(Event::Feedback {
+                            failed: e.failed_paste,
+                        })
+                        .is_ok()
+                {
+                    h.commit(e);
+                } else {
+                    h.note = STORAGE.into();
+                }
+            }
             Action::Play if e.audio => {
                 if h.play(&e).is_err() {
                     h.note = "Wiedergabe fehlgeschlagen".into()
