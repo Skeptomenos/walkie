@@ -66,6 +66,15 @@ struct Lamps {
     journal: std::sync::Mutex<led_log::Journal>,
 }
 type LampSignal = Arc<Lamps>;
+impl Lamps {
+    fn set(&self, frame: Option<(u8, u8)>, event: usize, debug: bool) {
+        let (mask, level) = frame.unwrap_or_default();
+        self.signal.store(
+            u32::from_le_bytes([mask, level, event as u8, u8::from(debug)]),
+            Ordering::Relaxed,
+        );
+    }
+}
 struct Port(
     std::fs::File,
     libc::termios,
@@ -317,11 +326,11 @@ impl Panel {
             .is_ok_and(|mut log| log.finish(file, outcome, diagnostics).is_ok())
     }
     pub fn lights(&self, frame: Option<(u8, u8)>, event: usize, debug: bool) {
-        let (mask, level) = frame.unwrap_or_default();
-        self.signal.signal.store(
-            u32::from_le_bytes([mask, level, event as u8, u8::from(debug)]),
-            Ordering::Relaxed,
-        );
+        self.signal.set(frame, event, debug);
+    }
+    #[cfg(test)]
+    pub fn lamp_frame(&self) -> [u8; 4] {
+        self.signal.signal.load(Ordering::Relaxed).to_le_bytes()
     }
     #[cfg(test)]
     pub fn simulate_buttons(&mut self, buttons: [bool; 3]) {

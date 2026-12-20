@@ -557,6 +557,23 @@ fn hidden_take_fails_closed_at_start_release_and_completion_or_on_reopen() {
 }
 
 #[test]
+fn release_starts_processing_on_the_first_frame_then_returns_to_ready() {
+    let mut s = State {
+        sensors: Some(monitor::Panel::demo()),
+        ..Default::default()
+    };
+    s.desktop.lights.profiles[0][0] = (1, 1, 1, 1);
+    s.desktop.lights.profiles[0][3] = (3, 7, 0, 1);
+    let tx = start_take(&mut s);
+    release_grip(&mut s, tx);
+    s.update_lights(1.5);
+    assert_eq!(s.sensors.as_ref().unwrap().lamp_frame(), [7, 1, 3, 0]);
+    finish(&mut s);
+    s.update_lights(1.6);
+    assert_eq!(s.sensors.as_ref().unwrap().lamp_frame(), [1, 1, 0, 0]);
+}
+
+#[test]
 fn debug_records_first_focus_failure_without_transcript() {
     FIELD.set(Some(7));
     let mut s = State {

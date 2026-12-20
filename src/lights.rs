@@ -131,12 +131,15 @@ impl State {
     }
     pub fn update_lights(&self, now: f64) {
         let Some(panel) = &self.sensors else { return };
+        if matches!(self.phase, Phase::Usb(..)) && !self.background.suspended() {
+            return;
+        }
         let d = &self.desktop;
-        let (event, ms) = if let Some((id, start)) = d
-            .lights
-            .notice
-            .filter(|(id, t)| t.elapsed().as_millis() < if *id == 4 { 750 } else { 3000 })
-        {
+        let (event, ms) = if let Some((id, start)) = d.lights.notice.filter(|(id, t)| match id {
+            3 => matches!(self.phase, Phase::Transcribing(_)) && !self.raw,
+            4 => t.elapsed().as_millis() < 750,
+            _ => t.elapsed().as_millis() < 3000,
+        }) {
             (id, start.elapsed().as_millis() as u32)
         } else {
             (

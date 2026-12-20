@@ -267,8 +267,8 @@ impl State {
             self.debug,
             self.transport.clone(),
             self.desktop.latch_mask(),
-            self.desktop.lights.profiles[self.desktop.profile],
-            self.desktop.profile,
+            &self.desktop,
+            self.raw,
         ) {
             Ok(events) => {
                 self.standby = Some(UsbSession {
@@ -360,6 +360,9 @@ impl State {
                         self.lab_audio.remember(&take);
                     }
                     self.phase = Phase::Transcribing(target.clone());
+                    if !self.raw {
+                        self.desktop.lights.flash(3);
+                    }
                     #[cfg(not(test))]
                     {
                         let raw = self.raw;
@@ -854,7 +857,6 @@ fn app() -> AppSpec<State> {
         }),
         poll: Some(|s, now, tx| {
             background::poll(s, tx);
-            s.update_lights(now);
             let preview = s.desktop.indicator_picker && s.desktop.page == 4
                 || s.desktop.page == 5 && !s.desktop.lights.paused && !s.background.hidden;
             if preview {
@@ -862,6 +864,7 @@ fn app() -> AppSpec<State> {
                 tx.wake_after_key(rune::WakeKey::new(73), std::time::Duration::from_millis(34));
             }
             let usb_change = s.poll_usb();
+            s.update_lights(now);
             let sensors = s
                 .sensors
                 .as_mut()
@@ -888,6 +891,7 @@ fn app() -> AppSpec<State> {
                 };
                 s.pending = None;
                 s.complete(event);
+                s.update_lights(now);
                 background::poll(s, tx);
                 if !navigating {
                     tx.instant();

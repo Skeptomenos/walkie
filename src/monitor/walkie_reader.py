@@ -113,9 +113,6 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_p
         previous = -1
         next_light = 0
         mask = 0
-        if push:
-            ui.led_control(1)
-            ui.leds(fx_pos,sam_pos)
         armed = True
         if not attach(table, select.channel):
             raise ValueError('phase')
@@ -179,7 +176,6 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_p
             time.sleep_us(100)
         for ch in channels:
             ch.close()
-        if lighting:
-            ui.led_control(1)
-            ui.leds(fx_pos,sam_pos)
+        # Walkie's next sensor query takes over the last frame. Restoring
+        # the firmware display here briefly lights the selected white SAM.
     print('WALKIE_DONE',sent,reg(base+12)&0x1ffff == saved&0x1ffff)

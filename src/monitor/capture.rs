@@ -28,6 +28,7 @@ pub(super) struct Request {
     latch_mask: u8,
     led: crate::lights::Profile,
     profile: usize,
+    raw: bool,
 }
 
 impl Panel {
@@ -37,8 +38,8 @@ impl Panel {
         debug: bool,
         transport: Arc<AtomicU8>,
         latch_mask: u8,
-        led: crate::lights::Profile,
-        profile: usize,
+        desktop: &crate::controls::Desktop,
+        raw: bool,
     ) -> Result<mpsc::Receiver<Capture>> {
         let (events, rx) = mpsc::channel();
         self.requests
@@ -49,8 +50,9 @@ impl Panel {
                 debug,
                 transport,
                 latch_mask,
-                led,
-                profile,
+                led: desktop.lights.profiles[desktop.profile],
+                profile: desktop.profile,
+                raw,
             })
             .map_err(|_| "USB nicht verfügbar")?;
         Ok(rx)
@@ -430,6 +432,12 @@ pub(super) fn run(
             std::thread::sleep(Duration::from_millis(12));
         };
         Console(BufReader::new(&mut port.0)).command("del _walkie_lab")?;
+        // The worker reads sensors again before the UI receives Finished.
+        // Replace the stale standby frame before that first read.
+        if result.is_ok() && !job.raw && !job.cancel.load(Ordering::Relaxed) {
+            port.3
+                .set(crate::lights::frame(job.led[3], 0), 3, job.debug);
+        }
         result
     });
     let _ = job.events.send(Capture::Finished(result));
