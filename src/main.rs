@@ -1,6 +1,7 @@
 #[cfg_attr(test, allow(dead_code))] // The UI tests replace live I/O with fixtures.
 mod audio;
 mod background;
+mod battery;
 mod monitor;
 mod process;
 #[cfg_attr(test, allow(dead_code))]
@@ -81,6 +82,8 @@ impl Lab {
 
 #[derive(Default)]
 struct State {
+    battery_kind: battery::Kind,
+    battery_menu: bool,
     lab_audio: Lab,
     envelope: std::collections::VecDeque<u16>,
     capture_twin: Option<monitor::Twin>,
@@ -318,6 +321,9 @@ impl State {
     }
     fn connect(&mut self) {
         if self.sensors.is_none() {
+            if !cfg!(test) {
+                self.battery_kind = battery::Kind::load();
+            }
             self.sensors = Some(monitor::Panel::open(self.wake.clone()));
         }
     }
@@ -633,6 +639,12 @@ fn app() -> AppSpec<State> {
         scenes: &[
             ("held-s", |s| s.held.push(Key::Text("s".into()))),
             ("open-mic", |s| s.covers_off = [true, true]),
+            ("battery-demo", |s| {
+                let mut panel = monitor::Panel::open(None);
+                panel.battery.update(2678, battery::Kind::Unknown);
+                s.sensors = Some(panel);
+                s.battery_menu = true;
+            }),
             ("lab-demo", |s| {
                 s.monitor = true;
                 s.sensors = Some(monitor::Panel::demo());
@@ -651,7 +663,10 @@ fn app() -> AppSpec<State> {
         poll: Some(|s, _, tx| {
             background::poll(s);
             let usb_change = s.poll_usb();
-            let sensors = s.sensors.as_mut().is_some_and(|p| p.poll(s.monitor));
+            let sensors = s
+                .sensors
+                .as_mut()
+                .is_some_and(|p| p.poll(s.monitor, s.battery_kind));
             let lab_change = s.lab_audio.poll();
             let sensor_change = s.sync_grip() || sensors || usb_change || lab_change;
             if sensor_change {

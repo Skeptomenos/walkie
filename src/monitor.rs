@@ -15,6 +15,7 @@ const QUERY:&[u8]=b"print('W:',[ui.sw(2),ui.sw(1),ui.sw(0),ui.sw(4),ui.handle(),
 
 #[derive(Default, Clone, Copy)]
 struct Sample {
+    battery_mv: Option<u16>,
     trim: u8,
     level: Option<(u16, f32)>,
     down: [bool; 4],
@@ -44,6 +45,7 @@ fn parse(line: &str) -> Option<Sample> {
         return None;
     }
     Some(Sample {
+        battery_mv: None,
         // Measured end stops on firmware 1.1.2. Position, not audio gain.
         trim: trim_percent(v[12] as u16),
         level: None,
@@ -57,7 +59,7 @@ fn parse(line: &str) -> Option<Sample> {
     })
 }
 
-struct Port(std::fs::File, libc::termios);
+struct Port(std::fs::File, libc::termios, Option<Instant>);
 impl Drop for Port {
     fn drop(&mut self) {
         // The descriptor is still owned by self and the settings came from this port.
@@ -120,11 +122,18 @@ impl Port {
             if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
                 return Err("USB-Konfiguration fehlgeschlagen");
             }
-            Ok(Self(f, original))
+            Ok(Self(f, original, None))
         }
     }
     fn read_sample(&mut self, lab: bool) -> Result<Sample, &'static str> {
         let err = "Keine Sensordaten · USB prüfen";
+        let measure = self.2.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+        if measure {
+            self.0
+                .write_all(b"print('B:',ui.get_vbat());")
+                .map_err(|_| err)?;
+            self.2 = Some(Instant::now());
+        }
         if lab {
             self.0.write_all(LAB_PREFIX).map_err(|_| err)?;
         }
@@ -144,6 +153,13 @@ impl Port {
             if buf[..used].ends_with(b">>> ") {
                 let text = std::str::from_utf8(&buf[..used]).map_err(|_| err)?;
                 let mut sample = text.lines().find_map(parse).ok_or(err)?;
+                if measure {
+                    sample.battery_mv = Some(
+                        text.lines()
+                            .find_map(|line| line.strip_prefix("B: ")?.parse::<f32>().ok())
+                            .map_or(0, |v| (v * 1000.).round() as u16),
+                    );
+                }
                 if lab {
                     sample.level = Some(
                         text.lines()
@@ -228,6 +244,7 @@ type Reading = Result<(Sample, Instant), &'static str>;
 mod capture;
 pub(super) use capture::Capture;
 pub(super) struct Panel {
+    pub battery: crate::battery::Gauge,
     requests: mpsc::Sender<capture::Request>,
     lab: Arc<AtomicBool>,
     history: [u16; 80],
@@ -295,6 +312,7 @@ impl Panel {
             });
         }
         Self {
+            battery: Default::default(),
             requests,
             lab,
             history: [0; 80],
@@ -324,13 +342,17 @@ impl Panel {
             s.level = None;
         }
     }
-    pub fn poll(&mut self, monitor: bool) -> bool {
+    pub fn poll(&mut self, monitor: bool, kind: crate::battery::Kind) -> bool {
+        let previous = (self.battery.mv, self.battery.critical);
         let before = self.twin();
         let mut changed = false;
         while let Ok(r) = self.rx.try_recv() {
             changed = true;
             match r {
                 Ok((s, t)) => {
+                    if let Some(mv) = s.battery_mv {
+                        self.battery.update(mv, kind)
+                    }
                     if self.in_lab()
                         && let Some((peak, _)) = s.level
                     {
@@ -342,6 +364,7 @@ impl Panel {
                     self.values.update(s, t)
                 }
                 Err(e) => {
+                    self.battery = Default::default();
                     self.reference = None;
                     self.history.fill(0);
                     self.maximum = 0;
@@ -359,7 +382,7 @@ impl Panel {
         {
             changed
         } else {
-            before != self.twin()
+            before != self.twin() || previous != (self.battery.mv, self.battery.critical)
         }
     }
     pub fn display(&self) -> El {
@@ -658,6 +681,7 @@ mod tests {
     fn unplug_clears_held_twin_and_reconnect_restores_it() {
         let (tx, rx) = mpsc::sync_channel(2);
         let mut p = Panel {
+            battery: Default::default(),
             requests: mpsc::channel().0,
             lab: Default::default(),
             history: [0; 80],
@@ -674,7 +698,7 @@ mod tests {
         ));
         for reading in [r, Err("offline"), r] {
             tx.send(reading).unwrap();
-            assert!(p.poll(false));
+            assert!(p.poll(false, Default::default()));
             assert_eq!(p.twin().is_some(), reading.is_ok());
         }
     }

@@ -20,6 +20,8 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
 
 ### Build from source
 
+In the development build, hold the microphone icon beside the orange lever to dictate with Hex’s default input. Use the physical grip for USB audio. Click the battery icon to select Alkaline or NiMH. Walkie remembers the selection locally. Unknown shows the combined AAA voltage only. The bars and low-voltage warning are provisional estimates from unloaded readings on USB. Hover for voltage. Three consecutive critical readings trigger a warning. The thresholds have not been calibrated against battery discharge tests.
+
 1. On a Mac, install a recent stable [Rust toolchain](https://rustup.rs/) and Xcode Command Line Tools. Install and start Hex. Walkie expects its CLI at `/opt/homebrew/bin/hex`. Set up a local transcription model and allow Hex to use your microphone.
 2. Build and launch from a terminal:
 

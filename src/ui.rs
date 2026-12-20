@@ -217,7 +217,38 @@ fn microphone(twin: monitor::Twin, orange: Color, [top, bottom]: [bool; 2]) -> E
                 ));
         }
     }
-    mic.child(front)
+    mic.child(front).child(
+        col()
+            .absolute(-25., if top { 78. } else { 13. })
+            .size(26., 26.)
+            .center()
+            .key("dictate")
+            .role("button")
+            .label("Hex-Diktat")
+            .help("Halten · Hex-Standardmikrofon. Für USB den echten Griff drücken.")
+            .cursor(rune::Cursor::Pointer)
+            .on_pressing_change(|s: &mut State, down, tx| {
+                if down && matches!(s.phase, Phase::Idle) && !s.background.active && !s.pressed(" ")
+                {
+                    let event = KeyEvent {
+                        key: Key::Text(" ".into()),
+                        mods: Default::default(),
+                    };
+                    s.down(&event);
+                    s.held.retain(|k| k != &event.key);
+                    s.mouse_key = Some(" ");
+                } else if !down && s.mouse_key == Some(" ") {
+                    s.mouse_key = None;
+                    s.release();
+                }
+                tx.instant();
+            })
+            .child(rune::icon(MICROPHONE, 18.).color(if twin.grip > 0.3 {
+                orange
+            } else {
+                rgb(0xe8e7e2)
+            })),
+    )
 }
 
 macro_rules! symbol {
@@ -232,6 +263,119 @@ const SESSIONS: &rune::Icon = symbol!(
 );
 const SEND: &rune::Icon = symbol!("walkie-send", "M3 4L21 12L3 20L6 12Z M6 12H20");
 const SPACE: &rune::Icon = symbol!("walkie-space", "M2 9V15H22V9");
+const MICROPHONE: &rune::Icon = symbol!(
+    "walkie-mic",
+    "M9 5A3 3 0 0 1 15 5V12A3 3 0 0 1 9 12Z M5 10V12A7 7 0 0 0 19 12V10 M12 19V22 M9 22H15"
+);
+
+fn battery_control(s: &State, muted: Color) -> El {
+    let gauge = s.sensors.as_ref().map(|p| &p.battery);
+    let mv = gauge.and_then(|g| g.mv);
+    let critical = gauge.is_some_and(|g| g.critical);
+    let bars = mv.and_then(|v| s.battery_kind.bars(v));
+    let color = if critical {
+        rgb(0xff6756)
+    } else if bars.is_some_and(|b| b <= 1) {
+        rgb(0xff994d)
+    } else {
+        muted
+    };
+    let voltage = mv.map_or_else(
+        || "—".to_string(),
+        |v| format!("{:.2} V", v as f32 / 1000.).replace('.', ","),
+    );
+    let mut body = row()
+        .size(24., 13.)
+        .padding(2.)
+        .gap(1.)
+        .radius(2.)
+        .fill(color);
+    if let Some(count) = bars {
+        for i in 0..4 {
+            body = body.child(col().grow(1.).h(9.).fill(if i < count {
+                color
+            } else {
+                rgb(0x242522)
+            }));
+        }
+    } else {
+        body = body.child(
+            col()
+                .grow(1.)
+                .h(9.)
+                .center()
+                .fill(rgb(0x242522))
+                .child(label("?", 9., 600., color)),
+        );
+    }
+    let mut button = row()
+        .key("battery")
+        .items_center()
+        .h(20.)
+        .role("button")
+        .label("Batterietyp")
+        .help(format!(
+            "2 × AAA · {} · {} · Schätzung ohne Last · Klicken zum Ändern",
+            s.battery_kind.name(),
+            voltage
+        ))
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|s: &mut State| s.battery_menu = !s.battery_menu)
+        .child(body)
+        .child(col().size(2., 6.).fill(color));
+    if bars.is_none() || critical {
+        button = button.child(label(&format!("  {voltage}"), 12., 550., color));
+    }
+    button
+}
+
+fn battery_options(s: &State, muted: Color) -> El {
+    let mut options = row()
+        .w_full()
+        .items_center()
+        .gap(6.)
+        .child(label("AAA", 12., 600., muted));
+    for kind in battery::Kind::ALL {
+        options = options.child(
+            col()
+                .grow(1.)
+                .h(28.)
+                .radius(3.)
+                .center()
+                .fill(if s.battery_kind == kind {
+                    rgb(0xff6020)
+                } else {
+                    rgb(0x454642)
+                })
+                .role("button")
+                .label(kind.name())
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut State| {
+                    if kind.save().is_err() {
+                        s.message = "Batterietyp nicht gespeichert".into();
+                        return;
+                    }
+                    s.battery_kind = kind;
+                    if let Some(panel) = &mut s.sensors {
+                        panel.battery.critical = false;
+                        panel.battery.check(kind);
+                    }
+                    s.battery_menu = false;
+                })
+                .child(label(
+                    kind.name(),
+                    12.,
+                    600.,
+                    if s.battery_kind == kind {
+                        rgb(0x181916)
+                    } else {
+                        Color::WHITE
+                    },
+                )),
+        );
+    }
+    options
+}
 const SENSORS: &rune::Icon = symbol!("walkie-monitor", "M2 12H6L9 4L14 20L17 12H22");
 const LEVELS: &rune::Icon = symbol!(
     "walkie-levels",
@@ -740,8 +884,25 @@ pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
                                 13.,
                                 500.,
                                 if recording { orange } else { muted },
-                            )),
+                            ))
+                            .child(battery_control(s, muted)),
                     )
+                    .child(if s.battery_menu {
+                        battery_options(s, muted)
+                    } else if s.sensors.as_ref().is_some_and(|p| p.battery.critical) {
+                        label(
+                            if s.battery_kind == battery::Kind::Nimh {
+                                "Akkus laden"
+                            } else {
+                                "Batterien prüfen"
+                            },
+                            13.,
+                            600.,
+                            rgb(0xff6756),
+                        )
+                    } else {
+                        col().h(0.)
+                    })
                     .child(if let Some(t) = s.sessions.get(s.index) {
                         col()
                             .w_full()
