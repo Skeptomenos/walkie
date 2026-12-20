@@ -131,7 +131,20 @@ impl State {
             self.message.clear();
         }
         if let Some(tray) = self.tray.upgrade() {
-            tray.set_menu(tray_menu(lang));
+            tray.set_menu(tray_menu(lang, self.background.permitted));
+        }
+    }
+
+    fn refresh_permission(&mut self) {
+        if cfg!(test) {
+            return;
+        }
+        let permitted = focus::trusted();
+        if self.background.permitted != permitted {
+            self.background.permitted = permitted;
+            if let Some(tray) = self.tray.upgrade() {
+                tray.set_menu(tray_menu(self.desktop.language, permitted));
+            }
         }
     }
 
@@ -208,11 +221,11 @@ impl State {
         }
     }
     fn sync_grip(&mut self) -> bool {
-        if self.desktop.page != 0
+        let external = self.background.external();
+        if (!external && (self.desktop.page != 0 || self.monitor))
             || self.background.suspended()
-            || (self.background.hidden && self.raw)
+            || (external && self.raw)
             || !matches!(self.phase, Phase::Idle | Phase::Draft(..))
-            || self.monitor
             || self.attachment.is_some()
         {
             return self.standby.take().is_some();
@@ -251,16 +264,17 @@ impl State {
         match session.events.try_recv() {
             Ok(monitor::Capture::Ready) => session.ready = true,
             Ok(monitor::Capture::Started) => {
-                if self.background.hidden {
+                session.active = true;
+                if self.background.external() {
+                    self.refresh_permission();
                     self.background.begin(self.desktop.language);
                 }
                 self.envelope.clear();
                 self.capture_twin = None;
-                session.active = true;
                 let target = if let Phase::Draft(target, body) = std::mem::take(&mut self.phase) {
                     self.previous_draft = Some(body);
                     target
-                } else if self.background.hidden {
+                } else if self.background.external() {
                     Target::preview()
                 } else {
                     self.sessions
@@ -385,9 +399,7 @@ impl State {
     fn show_window(&mut self) {
         self.background.hidden = false;
         self.background.invalidate();
-        if !cfg!(test) {
-            self.background.permitted = focus::trusted();
-        }
+        self.refresh_permission();
         self.connect();
         self.sync_grip();
     }
@@ -492,7 +504,7 @@ impl State {
         let Phase::Transcribing(target) = &self.phase else {
             return;
         };
-        // A hidden take is independent of the visible draft and its frozen
+        // A background take is independent of the visible draft and its frozen
         // agent destination, even if the window reopened while Hex was busy.
         if self.background.in_progress() {
             self.background
@@ -771,6 +783,9 @@ fn app() -> AppSpec<State> {
             if !cfg!(test) && !std::env::args().skip(1).any(|a| a.starts_with("--")) {
                 s.desktop.load();
                 s.desktop.language = Language::load();
+                // An accessory app may launch behind another app without ever
+                // receiving a focus-loss event. Wait for a native focus gain.
+                s.background.unfocused = true;
                 s.background.permitted = focus::trusted();
                 s.connect();
             }
@@ -844,12 +859,21 @@ fn mic_icon() -> rune::TrayIcon {
     rune::TrayIcon::rgba(44, 44, pixels).template(true)
 }
 
-fn tray_menu(lang: Language) -> Vec<rune::TrayItem> {
+fn tray_menu(lang: Language, permitted: bool) -> Vec<rune::TrayItem> {
     use rune::TrayItem;
     vec![
         TrayItem::action("open", lang.text("Walkie öffnen")),
         TrayItem::action("reset", lang.text("Standardgröße · 766 × 560")),
         TrayItem::action("hide", lang.text("Hintergrunddiktat")),
+        TrayItem::action(
+            "permission",
+            lang.text(if permitted {
+                "Bedienungshilfen · erlaubt"
+            } else {
+                "Bedienungshilfen für Walkie erlauben"
+            }),
+        )
+        .enabled(!permitted),
         TrayItem::Separator,
         TrayItem::action("quit", lang.text("Walkie beenden")),
     ]
@@ -879,12 +903,13 @@ fn main() {
     let handle = app.handle();
     let spec = TraySpec::new("io.github.skeptomenos.walkie", "Walkie", mic_icon())
         .tooltip("Walkie · EP–2350")
-        .menu(tray_menu(Language::load()));
+        .menu(tray_menu(Language::load(), focus::trusted()));
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => {
             handle.open();
             handle.update(|s, _| s.show_window())
         }
+        TrayEvent::MenuOpened => handle.update(|s, _| s.refresh_permission()),
         TrayEvent::Menu(id) => match id.as_str() {
             "open" => {
                 handle.open();
@@ -901,6 +926,10 @@ fn main() {
                 handle.update(|s, _| s.hide_window());
                 handle.hide()
             }
+            "permission" => handle.update(|s, _| {
+                focus::request_permission();
+                s.refresh_permission();
+            }),
             "quit" => handle.quit(),
             _ => {}
         },

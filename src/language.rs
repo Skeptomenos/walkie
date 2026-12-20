@@ -191,9 +191,10 @@ impl Language {
             "Walkie beenden" => "Quit Walkie",
             "Walkie · Aufnahme" => "Walkie · Recording",
             "Hintergrunddiktat" => "Background dictation",
-            "Mit − ausblenden · Griff loslassen zum Einfügen" => {
-                "Hide with − · Release the grip to insert"
+            "In ein Textfeld klicken · Griff halten und loslassen" => {
+                "Click in a text field · Hold and release the grip"
             }
+            "Bedienungshilfen · erlaubt" => "Accessibility · allowed",
             "Bedienungshilfen für Walkie erlauben" => "Allow Accessibility access for Walkie",
             "Erlauben …" => "Allow …",
             "Bereit" => "Ready",
@@ -203,7 +204,9 @@ impl Language {
             "Einfügen unbestätigt · Textfeld prüfen" => {
                 "Insertion unconfirmed · Check the field"
             }
-            "Entwurf · Walkie öffnen" => "Draft · Open Walkie",
+            "Entwurf · Zugriff fehlt" => "Draft · Accessibility required",
+            "Entwurf · Fokus gewechselt" => "Draft · Focus changed",
+            "Entwurf · Feld nicht unterstützt" => "Draft · Unsupported field",
             "Fehler · Walkie öffnen" => "Error · Open Walkie",
             "Debug · WAV + JSON lokal" => "Debug · Local WAV + JSON",
             "Vorgang unterbrochen" => "Operation interrupted",

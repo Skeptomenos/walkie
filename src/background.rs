@@ -17,18 +17,23 @@ pub(super) struct Background {
     clear_at: Option<Instant>,
     pub(super) active: bool,
     pub(super) hidden: bool,
+    pub(super) unfocused: bool,
     pub(super) recovery: String,
     pub(super) permitted: bool,
     sleeping: bool,
     locked: bool,
     inactive: bool,
     next_check: Option<Instant>,
-    // None means the take belongs to the window. An error is a hidden
+    // None means the take belongs to the window. An error is a background
     // take with no safe destination and must never fall through to Send.
     destination: Option<Result<Field, &'static str>>,
 }
 
 impl Background {
+    pub fn external(&self) -> bool {
+        self.hidden || self.unfocused
+    }
+
     pub fn suspended(&self) -> bool {
         self.sleeping || self.locked || self.inactive
     }
@@ -107,7 +112,12 @@ impl Background {
                         }
                         self.recovery.push_str(text);
                         *message = reason.into();
-                        "Entwurf · Walkie öffnen"
+                        match reason {
+                            focus::PERMISSION => "Entwurf · Zugriff fehlt",
+                            focus::CHANGED => "Entwurf · Fokus gewechselt",
+                            focus::UNSUPPORTED => "Entwurf · Feld nicht unterstützt",
+                            _ => "Einfügen unbestätigt · Textfeld prüfen",
+                        }
                     }
                 }
             }
@@ -130,7 +140,7 @@ fn indicator(
     _: &mut Cx<(Language, &'static str)>,
 ) -> El {
     row()
-        .size(232., 40.)
+        .size(300., 40.)
         .radius(20.)
         .fill(rgb(0x231f1e))
         .center()
@@ -141,7 +151,7 @@ fn indicator(
 
 pub(super) fn install(mut app: App<State>) -> App<State> {
     let hud = app.overlay(
-        OverlaySpec::new("Walkie", (232., 40.), indicator)
+        OverlaySpec::new("Walkie", (300., 40.), indicator)
             .edge(ScreenEdge::Bottom)
             .margin(36.)
             .options(OverlayOptions {
@@ -155,15 +165,20 @@ pub(super) fn install(mut app: App<State>) -> App<State> {
     app.handle()
         .update(move |s, _| s.background.indicator = Some(hud));
     app.on_power(power)
-        .on_focus(|s, focused, _| {
-            if focused && !cfg!(test) {
-                s.background.permitted = focus::trusted();
-            }
-        })
+        .on_focus(window_focus)
         .global_shortcut_hold(SHORTCUT, |s, event, tx| {
             shortcut(s, event.phase);
             tx.instant();
         })
+}
+
+pub(super) fn window_focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
+    s.background.unfocused = !focused;
+    if focused {
+        s.background.invalidate();
+    }
+    s.refresh_permission();
+    s.sync_grip();
 }
 
 fn power(s: &mut State, event: rune::PowerEvent, _: &mut rune::Tx) {

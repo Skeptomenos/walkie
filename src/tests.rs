@@ -25,7 +25,7 @@ impl Field {
     }
 }
 
-fn hidden_take(s: &mut State) -> mpsc::Sender<monitor::Capture> {
+fn start_take(s: &mut State) -> mpsc::Sender<monitor::Capture> {
     let (tx, events) = mpsc::channel();
     s.standby = Some(UsbSession {
         events,
@@ -33,9 +33,13 @@ fn hidden_take(s: &mut State) -> mpsc::Sender<monitor::Capture> {
         ready: true,
         active: false,
     });
-    s.hide_window();
     tx.send(monitor::Capture::Started).unwrap();
     assert!(s.sync_grip());
+    tx
+}
+fn hidden_take(s: &mut State) -> mpsc::Sender<monitor::Capture> {
+    s.hide_window();
+    let tx = start_take(s);
     assert!(s.background.in_progress());
     tx
 }
@@ -47,6 +51,55 @@ fn release_grip(s: &mut State, tx: mpsc::Sender<monitor::Capture>) {
     .unwrap();
     assert!(s.poll_usb());
     assert!(matches!(s.phase, Phase::Transcribing(_)));
+}
+
+#[test]
+fn visible_but_unfocused_walkie_inserts_into_the_other_app() {
+    FIELD.set(Some(4));
+    let mut s = State {
+        phase: Phase::Draft(Target::preview(), "Earlier".into()),
+        debug: true,
+        ..Default::default()
+    };
+    background::window_focus(&mut s, false, &mut rune::Tx::default());
+    let tx = start_take(&mut s);
+    release_grip(&mut s, tx);
+    finish(&mut s);
+    assert_eq!(INSERTIONS.take(), ["USB Test"]);
+    assert!(matches!(s.phase, Phase::Draft(_,ref text) if text == "Earlier"));
+}
+
+#[test]
+fn background_grip_works_from_every_tab_and_refocusing_never_retargets() {
+    FIELD.set(Some(7));
+    for tab in 0..5 {
+        let mut s = State::default();
+        s.navigate(tab);
+        background::window_focus(&mut s, false, &mut rune::Tx::default());
+        let tx = start_take(&mut s);
+        assert!(s.background.in_progress());
+        release_grip(&mut s, tx);
+        finish(&mut s);
+        assert_eq!(INSERTIONS.take(), ["USB Test"]);
+        assert_eq!(s.desktop.page, tab);
+
+        let tx = start_take(&mut s);
+        background::window_focus(&mut s, true, &mut rune::Tx::default());
+        release_grip(&mut s, tx);
+        finish(&mut s);
+        assert!(INSERTIONS.take().is_empty());
+        assert_eq!(s.background.recovery, "USB Test");
+        assert!(matches!(s.phase, Phase::Idle));
+        if tab == 0 {
+            let tx = start_take(&mut s);
+            assert!(!s.background.in_progress());
+            background::window_focus(&mut s, false, &mut rune::Tx::default());
+            release_grip(&mut s, tx);
+            finish(&mut s);
+            assert!(matches!(s.phase, Phase::Draft(_,ref text) if text == "USB Test"));
+            assert!(INSERTIONS.take().is_empty());
+        }
+    }
 }
 
 #[test]

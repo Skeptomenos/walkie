@@ -4,7 +4,7 @@ use std::{ffi::c_void, ptr};
 
 pub const PERMISSION: &str = "Bedienungshilfen für Walkie erlauben";
 pub const CHANGED: &str = "Textfeld oder Cursor gewechselt";
-const UNSUPPORTED: &str = "Kein unterstütztes Textfeld";
+pub const UNSUPPORTED: &str = "Kein unterstütztes Textfeld";
 const UNCONFIRMED: &str = "Einfügen unbestätigt · Textfeld prüfen";
 type Result<T> = std::result::Result<T, &'static str>;
 type Ref = *const c_void;

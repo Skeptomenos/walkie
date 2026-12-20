@@ -22,12 +22,12 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
 
 1. Connect the EP-2350 by USB-C and start Hex. Choose **Text** in Walkie.
 2. In **Settings → Background dictation**, click **Allow …** and enable Walkie under **System Settings → Privacy & Security → Accessibility**. This gives Walkie permission to insert text in other apps.
-3. Click **−** to hide Walkie. With permission granted, subsequent launches start in the menu bar. Click the microphone there to reopen the window.
-4. Click in an empty TextEdit document. Squeeze the grip, speak, then release. Keep the cursor in place until the recording and Hex indicator disappears. Walkie inserts just this take. It never presses Return or sends the text to a session.
+3. Click in an empty TextEdit document. Walkie can stay visible behind it on any tab. Squeeze the grip, speak, then release. Keep the cursor in place until the recording and Hex indicator disappears. Walkie inserts just this take. It never presses Return or sends the text to a session.
+4. Optionally click **−** to hide Walkie. With permission granted, subsequent launches start in the menu bar. Click the microphone there to reopen the window. Right-click it to check Accessibility access.
 
 Walkie checks the app, window, text field and cursor at grip-down, periodically during dictation, at release and before insertion. It uses macOS Accessibility to write directly to the original field. It does not read the field contents or change the clipboard. Password controls, selections and editors that lack writable selected text are unsupported. A very brief focus change between checks can go undetected.
 
-If Walkie detects a change, lacks permission or cannot confirm insertion, open **Microphone → Background draft**. Check the field before copying: an unconfirmed write may have succeeded. **Copy** copies all recovered takes; **Discard** clears them. They stay in memory until discarded or the app quits, separate from the session draft. Hiding cancels an active window recording and disables Debug and the lab buffer. RAW recording requires the window.
+If Walkie detects a change, lacks permission or cannot confirm insertion, open **Microphone → Background draft**. Check the field before copying: an unconfirmed write may have succeeded. **Copy** copies all recovered takes; **Discard** clears them. They stay in memory until discarded or the app quits, separate from the session draft. Switching apps leaves Debug and the lab buffer as configured. Hiding with **−** cancels an active window recording and disables both. RAW recording requires Walkie to have focus.
 
 ### Development UI
 
@@ -85,7 +85,7 @@ Recording and sending are disabled in this view. The hardware’s own effects an
 
 In the development build, the orange bars below the microphone show the last 1.8 seconds of USB peak levels while recording. The number shows the highest peak over roughly 200 ms. White bars and **CLIP** indicate overload. The same strip stays visible while you append to a draft.
 
-With the Microphone view open, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully before 60 seconds. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. Other tabs pause grip dictation. Space still uses Hex's regular input.
+When Walkie has focus on the Microphone tab, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully before 60 seconds. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. Other tabs pause grip dictation while Walkie has focus. Space still uses Hex's regular input.
 
 The first USB attempt streams a WAV in memory to the running Hex desktop API with segment timestamps, Cohere Transcribe 2 and German. Enable **Timestamps in API transcripts** in Hex Labs. This requires `/opt/homebrew/bin/node` (20.3+), the installed model and the Hex SDK. For local debug builds run `npm ci --prefix macos/hex --ignore-scripts`; packaging installs the pinned SDK into the app using npm. The helper starts on demand and is reused. If unavailable, Walkie uses the Hex CLI and its selected model. Gain retries also use the CLI. Each CLI attempt removes its private temporary WAV when Hex returns.
 

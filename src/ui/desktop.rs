@@ -854,7 +854,7 @@ pub(super) fn settings(s: &State) -> El {
                         .child(label(lang.text("Hintergrunddiktat"), 15., 550., ink()))
                         .child(label(
                             lang.text(if s.background.permitted {
-                                "Mit − ausblenden · Griff loslassen zum Einfügen"
+                                "In ein Textfeld klicken · Griff halten und loslassen"
                             } else {
                                 "Bedienungshilfen für Walkie erlauben"
                             }),
@@ -870,7 +870,7 @@ pub(super) fn settings(s: &State) -> El {
                     button(lang.text("Erlauben …"), true, |s| {
                         if !cfg!(test) {
                             focus::request_permission();
-                            s.background.permitted = focus::trusted();
+                            s.refresh_permission();
                         }
                     })
                     .key("allow-insertion")
