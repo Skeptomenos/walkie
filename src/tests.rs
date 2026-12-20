@@ -11,6 +11,12 @@ thread_local! {
 }
 pub(super) struct Field(u32);
 impl Field {
+    pub fn dictation() -> Result<Self, &'static str> {
+        Self::capture()
+    }
+    pub fn shortcut_only(&self) -> bool {
+        false
+    }
     pub fn frontmost(&self) -> bool {
         !WAITING_FOR_EDITOR.get()
     }

@@ -29,11 +29,11 @@ Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anom
 
 Walkie checks the app, window, text field and available cursor information at grip-down, periodically during dictation, at release and before insertion. It rejects secure input and detected selections. macOS cannot make the final focus check and insertion atomic. Some editors do not expose cursor or selection information.
 
-Walkie uses direct Accessibility insertion in compatible native fields. In a populated OpenCode composer, Walkie checks a temporary in-memory snapshot and inserts text at the UTF-16 caret, preserving inline attachments. Existing field contents are never sent to Hex or written to disk by Walkie.
+In development builds, live dictation normally posts Command-V to the same foreground process and window even when macOS cannot identify a text field. Keep the intended editor focused. If no caret is visible, Walkie cannot detect a change of editor in that window. Secure input, detected password fields and detected selections block insertion. **⌘V posted** records dispatch only. Check the destination before pasting again. Walkie never retries a posted shortcut automatically.
 
-For Electron and other identified editors without direct insertion, Walkie sends Command-V to the checked process. Electron may take a couple of seconds to expose its editor after the first app switch. If the editor reports no cursor, Walkie keeps a recovery draft because it cannot confirm delivery. Check the field before pressing gray to paste again. White cannot undo clipboard pastes.
+OpenCode composers retain the attachment-aware insertion path. Remembered targets and History still require a recognized editor. White cannot undo clipboard pastes.
 
-Walkie temporarily places the transcript on the local clipboard and restores its previous contents after about half a second unless you copied something else. Clipboard managers can still observe transient content. Concealed items, file promises or unavailable clipboard data can prevent pasting.
+Live paste uses a local clipboard provider adapted from [Hex](https://github.com/anomalyco/hex/blob/v3.8.1/src/paste/macos/promise.rs). Walkie waits for a read (at least half a second, up to two seconds) before restoring the original clipboard unless you copied something else. Clipboard managers can also trigger a read. Concealed items, file promises or unavailable clipboard data can prevent pasting.
 
 The recording indicator dropdown previews all styles with synthetic peaks. Opening it does not start a recording.
 

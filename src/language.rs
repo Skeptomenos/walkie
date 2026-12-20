@@ -89,6 +89,7 @@ impl Language {
             "Verlauf · Speicher prüfen" => "History · Check storage",
             "Wiedergabe fehlgeschlagen" => "Playback failed",
             "Transkript eingefügt" => "Transcript inserted",
+            "⌘V ausgelöst" => "⌘V posted",
             "Hex-Fehler · Verlauf prüfen" => "Hex error · Check history",
             "Einfügen ungeklärt" => "Insertion unconfirmed",
             "Einfügen …" => "Inserting …",

@@ -572,7 +572,9 @@ impl State {
         let outcome = match &done.output {
             audio::Output::Raw(Ok(_), _) => "raw_saved",
             audio::Output::Transcript(Ok(t)) if !t.trim().is_empty() => {
-                if self.background.in_progress() {
+                if self.background.live_paste() {
+                    "shortcut"
+                } else if self.background.in_progress() {
                     "inserted"
                 } else {
                     "local_draft"
@@ -588,6 +590,7 @@ impl State {
             outcome
         };
         let status = match outcome {
+            "shortcut" => "⌘V ausgelöst",
             "recovery" => "Entwurf",
             "local_draft" => "Lokal",
             "inserted" => "Eingefügt",
@@ -597,7 +600,7 @@ impl State {
             if outcome == "local_draft" && entry.review {
                 self.message = history::REVIEW.into();
             }
-            if outcome == "inserted" && entry.gaps > 0 {
+            if matches!(outcome, "inserted" | "shortcut") && entry.gaps > 0 {
                 self.background
                     .notice(self.desktop.language, "USB-Lücke überbrückt");
             }

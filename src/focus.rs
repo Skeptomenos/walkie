@@ -334,6 +334,7 @@ pub struct Field {
 
 #[derive(PartialEq)]
 enum Write {
+    Live,
     KeyOnly,
     Paste,
     Selection,
@@ -349,10 +350,16 @@ struct KeyPress {
 
 impl KeyPress {
     fn dispatch(self) -> Result<()> {
+        self.dispatch_paced(std::time::Duration::ZERO)
+    }
+    fn dispatch_paced(self, gap: std::time::Duration) -> Result<()> {
         if front_pid() != Some(self.pid) {
             return Err(CHANGED);
         }
-        for event in self.events {
+        for (i, event) in self.events.into_iter().enumerate() {
+            if i == 1 && !gap.is_zero() {
+                std::thread::sleep(gap);
+            }
             // SAFETY: the owner lives through this post to the verified process.
             unsafe { CGEventPostToPid(self.pid, event.0) };
         }
@@ -384,7 +391,7 @@ pub fn diagnostic(target: Option<&Field>) -> serde_json::Value {
         "same_window":window.as_ref().map(|w|w==&t.window),
         "same_field":field.as_ref().map(|f|f==&t.field),
         "same_caret":field.as_ref().filter(|f|*f==&t.field).and_then(|f|f.caret().ok()).map(|c|c==t.caret),
-        "method":match t.write{Write::Paste=>"paste",Write::Composer(_)=>"composer",Write::Selection=>"selection",Write::EmptyValue=>"empty_value",Write::KeyOnly=>"pending"}
+        "method":match t.write{Write::Live=>"live_paste",Write::Paste=>"paste",Write::Composer(_)=>"composer",Write::Selection=>"selection",Write::EmptyValue=>"empty_value",Write::KeyOnly=>"pending"}
     }))})
 }
 
@@ -585,7 +592,33 @@ pub fn menu_end(pid: i32) -> Result<f32> {
     }
 }
 
+fn live_target(app: bool, window: bool, field: bool, start: isize, end: isize) -> Result<()> {
+    if !app || !window || (start >= 0 && end >= 0 && (!field || start != end)) {
+        Err(CHANGED)
+    } else {
+        Ok(())
+    }
+}
+
+#[test]
+fn live_paste_accepts_missing_caret_but_not_observed_moves() {
+    assert!(live_target(true, true, false, -1, -1).is_ok());
+    assert!(live_target(true, true, false, -1, 3).is_ok());
+    assert!(live_target(false, true, true, -1, -1).is_err());
+    assert!(live_target(true, false, true, -1, -1).is_err());
+    assert!(live_target(true, true, false, 3, 3).is_err());
+    assert!(live_target(true, true, true, 3, 4).is_err());
+}
+
 impl Field {
+    pub fn dictation() -> Result<Self> {
+        Self::resolve_mode(front_pid().ok_or(UNSUPPORTED)?, false, None, true)
+    }
+
+    pub fn shortcut_only(&self) -> bool {
+        self.write == Write::Live
+    }
+
     pub fn capture() -> Result<Self> {
         Self::focused(false)
     }
@@ -597,6 +630,10 @@ impl Field {
     }
 
     fn resolve(front: i32, keys: bool, saved: Option<&Self>) -> Result<Self> {
+        Self::resolve_mode(front, keys, saved, false)
+    }
+
+    fn resolve_mode(front: i32, keys: bool, saved: Option<&Self>, live: bool) -> Result<Self> {
         if !trusted() {
             return Err(PERMISSION);
         }
@@ -637,6 +674,13 @@ impl Field {
                         return Err(UNSUPPORTED);
                     }
                     system.element("AXFocusedUIElement")
+                })
+                .or_else(|e| {
+                    if live {
+                        application(front)?.element("AXFocusedWindow")
+                    } else {
+                        Err(e)
+                    }
                 })?
         };
         let mut pid = 0;
@@ -648,7 +692,15 @@ impl Field {
         {
             return Err(UNSUPPORTED);
         }
-        validate_role(field.required("AXRole")?, field.attribute("AXSubrole")?)?;
+        let role = field.required("AXRole")?;
+        let subrole = field.attribute("AXSubrole")?;
+        if live {
+            if subrole.as_ref() == Some(&Owned::string("AXSecureTextField")?) {
+                return Err(UNSUPPORTED);
+            }
+        } else {
+            validate_role(role, subrole)?;
+        }
         let boolean = |name| -> Result<Option<bool>> {
             // SAFETY: compare a retained attribute to the CFBoolean singleton.
             Ok(field
@@ -657,11 +709,21 @@ impl Field {
         };
         if boolean("AXEnabled")? == Some(false)
             || boolean("AXProtectedContent")? == Some(true)
-            || boolean("AXEditable")? == Some(false)
+            || (!live && boolean("AXEditable")? == Some(false))
         {
             return Err(UNSUPPORTED);
         }
-        let window = field.element("AXWindow")?;
+        let window = if live {
+            let window = application(front)?.element("AXFocusedWindow")?;
+            if let Ok(other) = field.element("AXWindow")
+                && other != window
+            {
+                return Err(CHANGED);
+            }
+            window
+        } else {
+            field.element("AXWindow")?
+        };
         let caret = match field.attribute("AXSelectedTextRange")? {
             Some(value) => Element::decode_selection(value)?,
             None => {
@@ -680,9 +742,15 @@ impl Field {
         if !keys && caret.length != 0 {
             return Err(UNSUPPORTED);
         }
-        // A contenteditable text area can accept Cmd-V even if it exposes no
-        // writable AX value. Never treat a generic group/window as an editor.
-        let write = if keys {
+        // Only live dictation can address the window without a known editor.
+        // Keep OpenCode's attachment-preserving path when its composer is visible.
+        let write = if live
+            && !(opencode(pid)
+                && caret.location >= 0
+                && field.required("AXRole")? == Owned::string("AXComboBox")?)
+        {
+            Write::Live
+        } else if keys {
             Write::KeyOnly
         } else if caret.location < 0 || is_electron {
             Write::Paste
@@ -699,6 +767,11 @@ impl Field {
             Write::Selection
         } else {
             Write::Paste
+        };
+        let write = if live && write == Write::Paste {
+            Write::Live
+        } else {
+            write
         };
         let content = if saved.is_some() {
             if caret.location < 0 || caret.length != 0 {
@@ -787,6 +860,19 @@ impl Field {
     }
 
     pub fn check(&self) -> Result<()> {
+        if self.shortcut_only() {
+            if !self.frontmost() {
+                return Err(CHANGED);
+            }
+            let next = Self::dictation()?;
+            return live_target(
+                self.pid == next.pid,
+                self.window == next.window,
+                self.field == next.field,
+                self.caret.location,
+                next.caret.location,
+            );
+        }
         let current = if self.content.is_some() {
             Self::resolve(self.pid, true, Some(self))?
         } else {
@@ -806,6 +892,14 @@ impl Field {
                 .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
         {
             return Err(UNSUPPORTED);
+        }
+        if self.shortcut_only() {
+            let shortcut = self.prepare_key(9, 1 << 20, &[])?;
+            return crate::paste::send_live(
+                text,
+                || self.check(),
+                || shortcut.dispatch_paced(std::time::Duration::from_millis(3)),
+            );
         }
         if self.write == Write::Paste {
             return self.paste(text);
@@ -848,7 +942,7 @@ impl Field {
                     .caret()
                     .is_ok_and(|after| after.location - self.caret.location == length),
                 Write::EmptyValue => self.field.characters() == Ok(length),
-                Write::Composer(_) | Write::KeyOnly | Write::Paste => unreachable!(),
+                Write::Composer(_) | Write::KeyOnly | Write::Paste | Write::Live => unreachable!(),
             };
             if confirmed {
                 return Ok(());

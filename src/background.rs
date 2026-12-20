@@ -43,6 +43,9 @@ pub(super) struct Background {
 }
 
 impl Background {
+    pub fn live_paste(&self) -> bool {
+        matches!(&self.destination,Some(Ok(field)) if field.shortcut_only())
+    }
     pub fn replaying(&self) -> bool {
         self.replay.is_some()
     }
@@ -150,7 +153,9 @@ impl Background {
         if self.using_memory {
             self.remembered = Some(field.after_insert());
         }
-        self.undo = Some((field, text.to_owned()));
+        if !field.shortcut_only() {
+            self.undo = Some((field, text.to_owned()));
+        }
         Ok(())
     }
 
@@ -279,7 +284,7 @@ impl Background {
                 Err(reason) => Err(*reason),
             })
         } else {
-            Some(Field::capture())
+            Some(Field::dictation())
         };
         #[cfg(not(test))]
         {
@@ -364,6 +369,7 @@ impl Background {
         message: &mut String,
     ) {
         self.trace("before_delivery", None);
+        let live = self.live_paste();
         let Some(destination) = self.destination.take() else {
             return;
         };
@@ -378,7 +384,14 @@ impl Background {
                     Ok(()) => {
                         desktop.lights.flash(4);
                         message.clear();
-                        self.show(desktop.language, Mode::Notice("Transkript eingefügt"));
+                        self.show(
+                            desktop.language,
+                            Mode::Notice(if live {
+                                "⌘V ausgelöst"
+                            } else {
+                                "Transkript eingefügt"
+                            }),
+                        );
                         self.clear_at = Some(Instant::now() + Duration::from_millis(850));
                         return;
                     }
