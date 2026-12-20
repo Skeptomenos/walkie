@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BUSY: &str = "Zwischenablage belegt";
+pub const BUSY: &str = "Zwischenablage belegt";
 type Items = Retained<NSArray<ProtocolObject<dyn NSPasteboardWriting>>>;
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -142,10 +142,10 @@ pub fn send(
     })
 }
 
-pub fn poll(tx: &mut rune::Tx, quit: bool) {
+pub fn poll(tx: &mut rune::Tx, flush: bool) {
     PENDING.with_borrow_mut(|pending| {
         let Some(old) = pending.as_ref() else { return };
-        if !quit && let Some(delay) = old.due.checked_duration_since(Instant::now()) {
+        if !flush && let Some(delay) = old.due.checked_duration_since(Instant::now()) {
             tx.wake_after(delay);
             return;
         }
@@ -162,6 +162,34 @@ mod tests {
     use super::*;
     // AppKit shares type caches even across distinct named pasteboards.
     static BOARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn focus_loss_after_writing_restores_without_dispatching() {
+        let _guard = BOARD.lock().unwrap();
+        let b = NSPasteboard::pasteboardWithUniqueName();
+        b.clearContents();
+        let kind = NSString::from_str("public.utf8-plain-text");
+        assert!(b.setString_forType(&NSString::from_str("previous"), &kind));
+        let version = b.changeCount();
+        let mut pending = None;
+        let result = offer(
+            &b,
+            &mut pending,
+            "draft",
+            || {
+                if b.changeCount() == version {
+                    Ok(())
+                } else {
+                    Err("changed")
+                }
+            },
+            || panic!("must not post Cmd-V"),
+        );
+        assert_eq!(result, Err("changed"));
+        assert!(pending.is_none());
+        assert_eq!(b.stringForType(&kind).unwrap().to_string(), "previous");
+        b.clearContents();
+    }
 
     #[test]
     fn preserves_multiple_flavors_and_refuses_races_and_promises() {

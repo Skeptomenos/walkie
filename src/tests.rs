@@ -5,6 +5,7 @@ use super::*;
 thread_local! {
     static FIELD: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static INSERTIONS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static MISSING_RECEIPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BUTTONS: std::cell::RefCell<Vec<usize>> = const {std::cell::RefCell::new(Vec::new())};
 }
 pub(super) struct Field(u32);
@@ -41,7 +42,11 @@ impl Field {
     pub fn insert(&self, text: &str) -> Result<(), &'static str> {
         self.check()?;
         INSERTIONS.with_borrow_mut(|log| log.push(text.to_string()));
-        Ok(())
+        if MISSING_RECEIPT.replace(false) {
+            Err(focus::UNCONFIRMED)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -371,6 +376,25 @@ fn hidden_grip_inserts_each_take_once_without_submitting_or_touching_agent_draft
         matches!(s.phase, Phase::Draft(ref t, ref body) if t.title == "Second" && body == "Earlier")
     );
     assert_eq!(INSERTIONS.take(), ["USB Test", "USB Test"]);
+}
+
+#[test]
+fn uncertain_insert_never_replays_sends_or_undoes_an_older_identical_take() {
+    FIELD.set(Some(7));
+    let mut s = State::default();
+    for uncertain in [false, true] {
+        let tx = hidden_take(&mut s);
+        release_grip(&mut s, tx);
+        MISSING_RECEIPT.set(uncertain);
+        finish(&mut s);
+    }
+    assert_eq!(s.message, focus::UNCONFIRMED);
+    assert_eq!(s.background.recovery, "USB Test");
+    assert_eq!(s.desktop.last, "USB Test");
+    s.background
+        .button(1, Field::button_target().ok(), &s.desktop);
+    assert_eq!(INSERTIONS.take(), ["USB Test", "USB Test"]);
+    assert!(BUTTONS.take().is_empty());
 }
 
 #[test]

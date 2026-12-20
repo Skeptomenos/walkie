@@ -35,46 +35,64 @@ pub(super) struct Background {
 }
 
 impl Background {
+    // A failed or uncertain write must never leave White pointing at an
+    // earlier transcript. Both grip and Paste Last use the same receipt.
+    fn insert_transcript(
+        &mut self,
+        destination: Result<Field, &'static str>,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        self.undo = None;
+        let field = destination?;
+        field.insert(text)?;
+        self.undo = Some((field, text.to_owned()));
+        Ok(())
+    }
+
     pub fn button(&mut self, action: usize, target: Option<Field>, desktop: &controls::Desktop) {
-        {
-            let result = (|| {
-                let target = target.ok_or(focus::UNSUPPORTED)?;
-                target.check()?;
-                match action {
-                    1 => {
-                        let (before, text) = self.undo.take().ok_or(focus::CHANGED)?;
-                        before.undo(&text)
+        let result = (|| {
+            let target = target.ok_or(focus::UNSUPPORTED)?;
+            target.check()?;
+            match action {
+                1 => {
+                    let (before, text) = self.undo.take().ok_or(focus::CHANGED)?;
+                    before.undo(&text)
+                }
+                2 | 3 | 7 => {
+                    let text = match action {
+                        2 => desktop.last.as_str(),
+                        3 => "\n",
+                        _ => " ",
+                    };
+                    if text.is_empty() {
+                        return Err("Noch kein Transkript");
                     }
-                    2 | 3 | 7 => {
-                        let text = match action {
-                            2 => desktop.last.as_str(),
-                            3 => "\n",
-                            _ => " ",
-                        };
-                        if text.is_empty() {
-                            return Err("Noch kein Transkript");
-                        }
-                        let field = Field::capture()?;
-                        target.check()?;
-                        field.insert(text)?;
-                        if action == 2 {
-                            self.undo = Some((field, text.to_owned()));
-                        }
-                        Ok(())
-                    }
-                    _ => {
-                        target.key(action)?;
-                        if action == 0 {
-                            self.undo = None;
-                        }
-                        Ok(())
+                    let field = Field::capture()?;
+                    target.check()?;
+                    if action == 2 {
+                        self.insert_transcript(Ok(field), text)
+                    } else {
+                        field.insert(text)
                     }
                 }
-            })();
-            if result.is_err() && !self.in_progress() {
-                self.show(desktop.language, Mode::Notice("Aktion nicht verfügbar"));
-                self.clear_at = Some(Instant::now() + Duration::from_secs(2));
+                _ => {
+                    target.key(action)?;
+                    if action == 0 {
+                        self.undo = None;
+                    }
+                    Ok(())
+                }
             }
+        })();
+        if let Err(reason) = result
+            && !self.in_progress()
+        {
+            let notice = match reason {
+                focus::UNCONFIRMED | crate::paste::BUSY => reason,
+                _ => "Aktion nicht verfügbar",
+            };
+            self.show(desktop.language, Mode::Notice(notice));
+            self.clear_at = Some(Instant::now() + Duration::from_secs(2));
         }
     }
     pub fn external(&self) -> bool {
@@ -190,11 +208,7 @@ impl Background {
             audio::Output::Transcript(Ok(text)) if !text.trim().is_empty() => {
                 let text = text.trim();
                 desktop.last = text.to_owned();
-                match destination.and_then(|field| {
-                    field.insert(text)?;
-                    self.undo = Some((field, text.to_owned()));
-                    Ok(())
-                }) {
+                match self.insert_transcript(destination, text) {
                     Ok(()) => {
                         message.clear();
                         self.close_indicator();
@@ -211,8 +225,8 @@ impl Background {
                             focus::CHANGED => "Entwurf · Fokus gewechselt",
                             focus::UNSUPPORTED => "Entwurf · Feld nicht unterstützt",
                             focus::NOT_EMPTY => "Entwurf · Feld nicht leer",
-                            "Zwischenablage belegt" => "Zwischenablage belegt",
-                            _ => "Einfügen unbestätigt · Textfeld prüfen",
+                            crate::paste::BUSY => crate::paste::BUSY,
+                            _ => focus::UNCONFIRMED,
                         }
                     }
                 }
@@ -265,7 +279,7 @@ pub(super) fn window_focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
     s.sync_grip();
 }
 
-fn power(s: &mut State, event: rune::PowerEvent, _: &mut rune::Tx) {
+fn power(s: &mut State, event: rune::PowerEvent, tx: &mut rune::Tx) {
     use rune::PowerEvent::*;
     match event {
         WillSleep => s.background.sleeping = true,
@@ -280,6 +294,7 @@ fn power(s: &mut State, event: rune::PowerEvent, _: &mut rune::Tx) {
         _ => return,
     }
     if s.background.suspended() {
+        crate::paste::poll(tx, true);
         s.background.undo = None;
         s.background.invalidate();
         s.stop_usb();

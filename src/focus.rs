@@ -6,7 +6,7 @@ pub const PERMISSION: &str = "Bedienungshilfen für Walkie erlauben";
 pub const CHANGED: &str = "Textfeld oder Cursor gewechselt";
 pub const UNSUPPORTED: &str = "Kein unterstütztes Textfeld";
 pub const NOT_EMPTY: &str = "Einfügen nur in ein leeres Feld möglich";
-const UNCONFIRMED: &str = "Einfügen unbestätigt · Textfeld prüfen";
+pub const UNCONFIRMED: &str = "Einfügen unbestätigt · Textfeld prüfen";
 type Result<T> = std::result::Result<T, &'static str>;
 type Ref = *const c_void;
 
@@ -319,6 +319,25 @@ enum Write {
     Composer(Vec<u16>),
 }
 
+// Keep native event owners alive across the last focus and clipboard checks.
+struct KeyPress {
+    pid: i32,
+    events: [Owned; 2],
+}
+
+impl KeyPress {
+    fn dispatch(self) -> Result<()> {
+        if front_pid() != Some(self.pid) {
+            return Err(CHANGED);
+        }
+        for event in self.events {
+            // SAFETY: the owner lives through this post to the verified process.
+            unsafe { CGEventPostToPid(self.pid, event.0) };
+        }
+        Ok(())
+    }
+}
+
 fn opencode(pid: i32) -> bool {
     objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .and_then(|app| app.bundleIdentifier())
@@ -614,6 +633,13 @@ impl Field {
     }
 
     pub fn insert(&self, text: &str) -> Result<()> {
+        if text.is_empty()
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+        {
+            return Err(UNSUPPORTED);
+        }
         if self.write == Write::Paste {
             return self.paste(text);
         }
@@ -622,9 +648,6 @@ impl Field {
             let (expected, end) = splice(units, at, text)?;
             let expected: Vec<_> = expected.encode_utf16().collect();
             let insertion = &expected[at..end as usize];
-            if insertion.is_empty() || insertion.iter().any(|u| matches!(u, 0 | 27 | 127)) {
-                return Err(UNSUPPORTED);
-            }
             if insertion.iter().any(|u| matches!(u, 9 | 10 | 13)) {
                 return self.paste(&String::from_utf16(insertion).map_err(|_| UNSUPPORTED)?);
             }
@@ -668,13 +691,9 @@ impl Field {
     }
 
     fn paste(&self, text: &str) -> Result<()> {
-        // SAFETY: preflight is read-only and does not prompt.
-        if !unsafe { CGPreflightPostEventAccess() } {
-            return Err(PERMISSION);
-        }
         self.check()?;
-        let dispatch = self.prepare_key(9, 1 << 20, &[])?;
-        crate::paste::send(text, || self.check(), dispatch)?;
+        let paste = self.prepare_key(9, 1 << 20, &[])?;
+        crate::paste::send(text, || self.check(), || paste.dispatch())?;
         // Dispatch is not evidence that an editor accepted the text. Do not
         // issue a second write. Keep the transcript recoverable on uncertainty.
         if self.caret.location >= 0 {
@@ -685,9 +704,8 @@ impl Field {
                     return Ok(());
                 }
             }
-            return Err(UNCONFIRMED);
         }
-        Ok(())
+        Err(UNCONFIRMED)
     }
 
     fn confirm_composer(&self, expected: &[u16], end: isize) -> Result<()> {
@@ -719,17 +737,12 @@ impl Field {
     }
 
     fn post(&self, key: u16, flags: u64, units: &[u16]) -> Result<()> {
-        let dispatch = self.prepare_key(key, flags, units)?;
+        let press = self.prepare_key(key, flags, units)?;
         self.check()?;
-        dispatch()
+        press.dispatch()
     }
 
-    fn prepare_key(
-        &self,
-        key: u16,
-        flags: u64,
-        units: &[u16],
-    ) -> Result<impl FnOnce() -> Result<()>> {
+    fn prepare_key(&self, key: u16, flags: u64, units: &[u16]) -> Result<KeyPress> {
         // SAFETY: preflight is read-only and does not prompt.
         if !unsafe { CGPreflightPostEventAccess() } {
             return Err(PERMISSION);
@@ -748,18 +761,9 @@ impl Field {
             }
             Ok(Owned(raw))
         };
-        // Move both owners into the closure. Capturing just their raw pointer
-        // fields would release the events before the caller dispatches them.
-        let events = [event(true)?, event(false)?];
-        Ok(move || {
-            if front_pid() != Some(self.pid) {
-                return Err(CHANGED);
-            }
-            for event in events {
-                // SAFETY: the owner lives through this post to the verified process.
-                unsafe { CGEventPostToPid(self.pid, event.0) };
-            }
-            Ok(())
+        Ok(KeyPress {
+            pid: self.pid,
+            events: [event(true)?, event(false)?],
         })
     }
 

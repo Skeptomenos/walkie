@@ -29,7 +29,9 @@ Walkie checks the app, window, text field and available cursor information at gr
 
 Walkie uses direct Accessibility insertion in compatible native fields. In a populated OpenCode composer, Walkie checks a temporary in-memory snapshot and inserts text at the UTF-16 caret, preserving inline attachments. Existing field contents are never sent to Hex or written to disk by Walkie.
 
-For Electron and other identified text editors without a direct insertion method, Walkie sends Command-V to the checked process. Electron may need a couple of seconds after the first app switch to expose the editor. Walkie temporarily places the transcript on the local clipboard and restores its previous contents after about half a second unless you copied something else. Clipboard managers can still observe transient content. Concealed items, file promises or unavailable clipboard data can prevent pasting. Where the editor exposes no cursor, delivery is best effort. Use gray to paste the last transcript again only after checking the field. White cannot undo an unverified clipboard insertion.
+For Electron and other identified editors without direct insertion, Walkie sends Command-V to the checked process. Electron may take a couple of seconds to expose its editor after the first app switch. If the editor reports no cursor, Walkie keeps a recovery draft because it cannot confirm delivery. Check the field before pressing gray to paste again. White cannot undo clipboard pastes.
+
+Walkie temporarily places the transcript on the local clipboard and restores its previous contents after about half a second unless you copied something else. Clipboard managers can still observe transient content. Concealed items, file promises or unavailable clipboard data can prevent pasting.
 
 The recording indicator dropdown previews all styles with synthetic peaks. Opening it does not start a recording.
 
