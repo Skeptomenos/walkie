@@ -557,6 +557,41 @@ fn hidden_take_fails_closed_at_start_release_and_completion_or_on_reopen() {
 }
 
 #[test]
+fn debug_records_first_focus_failure_without_transcript() {
+    FIELD.set(Some(7));
+    let mut s = State {
+        debug: true,
+        ..Default::default()
+    };
+    s.background.unfocused = true;
+    let tx = start_take(&mut s);
+    FIELD.set(Some(8));
+    background::poll(&mut s, &mut rune::Tx::default());
+    FIELD.set(Some(7));
+    release_grip(&mut s, tx);
+    let rows = s.background.diagnostics.as_ref().unwrap();
+    assert_eq!(rows[0]["stage"], "capture");
+    assert_eq!(rows[1]["stage"], "focus_check");
+    assert_eq!(rows[1]["error"], focus::CHANGED);
+    let path = std::env::temp_dir().join(format!("walkie-routing-{}.jsonl", std::process::id()));
+    let file = std::fs::File::create_new(&path).unwrap();
+    s.sensors = Some(monitor::Panel::demo());
+    s.complete(ResultEvent::Usb(audio::Completed {
+        output: audio::Output::Transcript(Ok("USB Test".into())),
+        debug_failed: false,
+        led_log: Some(file),
+    }));
+    let data = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!data.contains("USB Test"));
+    let event: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(event["outcome"], "recovery");
+    assert_eq!(event["routing"][1]["error"], focus::CHANGED);
+    assert!(s.background.diagnostics.is_none());
+    assert_eq!(s.background.recovery, "USB Test");
+}
+
+#[test]
 fn temporary_focus_change_stays_invalid_after_switching_back() {
     FIELD.set(Some(7));
     let mut s = State::default();
@@ -640,6 +675,7 @@ fn hidden_unplug_and_worker_failure_release_the_destination() {
 pub(super) fn usb_result(result: Result<String, String>) -> ResultEvent {
     ResultEvent::Usb(audio::Completed {
         output: audio::Output::Transcript(result),
+        led_log: None,
         debug_failed: false,
     })
 }
@@ -861,6 +897,7 @@ fn debug_storage_error_does_not_hide_hex_failure() {
     };
     s.complete(ResultEvent::Usb(audio::Completed {
         output: audio::Output::Transcript(Err("Regler 49 %".into())),
+        led_log: None,
         debug_failed: true,
     }));
     assert!(s.message.contains("49 %") && s.message.contains("Debug"));

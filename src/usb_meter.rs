@@ -38,7 +38,10 @@ impl Meter {
             || trim > 4095
             || packet[11] > 7
             || packet[12] > 4
-            || packet[13] > 3
+            // Low nibble: sample slot. High nibble: manual white LED mask.
+            || packet[13] & 15 > 3
+            || (packet[13] > 3 && packet[15] & 128 == 0)
+            || packet[15] & 0x70 != 0
         {
             return Err(io::Error::other("invalid Walkie packet"));
         }
@@ -101,6 +104,17 @@ mod tests {
             p[j + 4..j + 6].copy_from_slice(&i16::MIN.to_le_bytes());
         }
         p
+    }
+    #[test]
+    fn white_lights_do_not_change_the_sample_slot() {
+        let mut p = fixture(0, 0);
+        p[13] = 0xf3;
+        p[14] = 0xfe;
+        assert!(Meter::default().push(&p).is_err());
+        p[15] = 0x8f;
+        assert!(Meter::default().push(&p).is_ok());
+        p[13] = 0xf4;
+        assert!(Meter::default().push(&p).is_err());
     }
     #[test]
     fn clearing_window_keeps_take_peak() {

@@ -53,7 +53,28 @@ def pack_four(samples: int, clock: int, slot: int, packet) -> int:
 def available_blocks(cursor: int, stamps: int, slot: int) -> int:
     return (((int(ptr32(cursor)[0])-stamps) >> 2)-slot) & 15
 
-def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_pos, sam_pos=sam_pos):
+@micropython.viper
+def pwm_mask() -> int:
+    # RP2350 PWM slice CC registers, five words apart. No verified FX 1 mapping.
+    cc = ptr32(0x400a800c)
+    bits = 0
+    if int(cc[20]) & 65535:
+        bits |= 2
+    if int(cc[5]) & 65535:
+        bits |= 4
+    if int(cc[0]) >> 16:
+        bits |= 8
+    if int(cc[0]) & 65535:
+        bits |= 16
+    if int(cc[15]) & 65535:
+        bits |= 32
+    if int(cc[10]) & 65535:
+        bits |= 64
+    if int(cc[10]) >> 16:
+        bits |= 128
+    return bits
+
+def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_pos, sam_pos=sam_pos, debug=False):
     base = 0x50000000
     def reg(addr):
         return struct.unpack('<I', uctypes.bytes_at(addr, 4))[0]
@@ -138,6 +159,8 @@ def stream(limit, push=False, latched=False, latch_mask=0, led=None, fx_pos=fx_p
                             next_light = sent + pace*10
                         pkt[15] = 128 | (mask & 15)
                         pkt[13] = sam_pos | (mask & 240)
+                    if debug:
+                        pkt[14] |= pwm_mask()
                     if pkt[10] < 25:
                         released = True
                         if not latched:

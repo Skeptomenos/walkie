@@ -49,6 +49,7 @@ unsafe extern "C" {
     static kCFBooleanTrue: Ref;
     fn CFRelease(value: Ref);
     fn CFEqual(left: Ref, right: Ref) -> u8;
+    fn CFHash(value: Ref) -> usize;
     fn CFGetTypeID(value: Ref) -> usize;
     fn CFArrayGetTypeID() -> usize;
     fn CFArrayGetCount(array: Ref) -> isize;
@@ -357,6 +358,34 @@ impl KeyPress {
         }
         Ok(())
     }
+}
+
+#[cfg(not(test))]
+pub fn diagnostic(target: Option<&Field>) -> serde_json::Value {
+    use serde_json::json;
+    let app = |pid: i32| {
+        objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .and_then(|a| a.bundleIdentifier())
+            .map(|id| id.to_string())
+    };
+    // SAFETY: the element owns the reference for this call. Hashes are only
+    // correlation hints; equality below uses the actual AX objects.
+    let id = |e: &Element| unsafe { CFHash(e.raw()) };
+    let pid = active_pid();
+    let front = pid.and_then(|p| application(p).ok());
+    let window = front
+        .as_ref()
+        .and_then(|a| a.element("AXFocusedWindow").ok());
+    let field = front
+        .as_ref()
+        .and_then(|a| a.element("AXFocusedUIElement").ok());
+    json!({"front_pid":pid,"front_app":pid.and_then(app),"front_window":window.as_ref().map(id),
+    "target":target.map(|t|json!({"pid":t.pid,"app":app(t.pid),"window":id(&t.window),
+        "same_window":window.as_ref().map(|w|w==&t.window),
+        "same_field":field.as_ref().map(|f|f==&t.field),
+        "same_caret":field.as_ref().filter(|f|*f==&t.field).and_then(|f|f.caret().ok()).map(|c|c==t.caret),
+        "method":match t.write{Write::Paste=>"paste",Write::Composer(_)=>"composer",Write::Selection=>"selection",Write::EmptyValue=>"empty_value",Write::KeyOnly=>"pending"}
+    }))})
 }
 
 fn opencode(pid: i32) -> bool {

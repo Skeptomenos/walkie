@@ -24,6 +24,11 @@ pub const PATTERNS: [&str; 9] = [
 // Pattern, eight-bit lamp selection, tempo, brightness in quarters.
 pub type Rule = (u8, u8, u8, u8);
 pub type Profile = [Rule; 7];
+pub fn rules(profile: Profile) -> serde_json::Value {
+    serde_json::Value::Object(EVENTS.iter().zip(profile).map(|(&event,(mode,mask,tempo,level))|{
+        (event.to_owned(),serde_json::json!({"pattern":PATTERNS[mode as usize],"fx":mask&15,"sam":mask>>4,"tempo":(["slow","normal","fast"][tempo as usize]),"brightness_pct":level*25}))
+    }).collect())
+}
 pub const STANDARD: Profile = [
     (0, 255, 1, 1),
     (2, 2, 1, 2),
@@ -144,11 +149,15 @@ impl State {
                 (now * 1000.) as u32,
             )
         };
-        panel.lights(if self.background.suspended() {
-            None
-        } else {
-            frame(d.lights.profiles[d.profile][event], ms)
-        });
+        panel.lights(
+            if self.background.suspended() {
+                None
+            } else {
+                frame(d.lights.profiles[d.profile][event], ms)
+            },
+            event,
+            self.debug,
+        );
     }
 }
 #[test]

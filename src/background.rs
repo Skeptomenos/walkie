@@ -14,6 +14,7 @@ const SHORTCUT: &str = "ctrl+alt+shift+r";
 
 #[derive(Default)]
 pub(super) struct Background {
+    pub(super) diagnostics: Option<Vec<serde_json::Value>>,
     #[cfg(not(test))]
     editor: focus::EditorWatch,
     remembered: Option<Result<Field, &'static str>>,
@@ -38,6 +39,27 @@ pub(super) struct Background {
 }
 
 impl Background {
+    fn trace(&mut self, stage: &str, error: Option<&str>) {
+        self.trace_field(stage, error, None);
+    }
+    fn trace_field(&mut self, stage: &str, error: Option<&str>, field: Option<&Field>) {
+        let Some(rows) = &mut self.diagnostics else {
+            return;
+        };
+        let target = field
+            .or_else(|| self.destination.as_ref().and_then(|d| d.as_ref().ok()))
+            .or_else(|| {
+                self.remembered
+                    .as_ref()
+                    .filter(|_| self.using_memory)
+                    .and_then(|d| d.as_ref().ok())
+            });
+        #[cfg(not(test))]
+        let context = focus::diagnostic(target);
+        #[cfg(test)]
+        let context = target.map(|_| "fixture");
+        rows.push(serde_json::json!({"unix_ms":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"stage":stage,"error":error,"remembered":self.using_memory,"context":context}));
+    }
     // macOS completes activation on the main run loop. Keep the take frozen
     // until the editor is frontmost or the bounded activation window expires.
     pub fn defer_delivery(&mut self, done: audio::Completed) -> Option<audio::Completed> {
@@ -51,7 +73,10 @@ impl Background {
                     self.activation = Some((Instant::now() + Duration::from_millis(500), done));
                     return None;
                 }
-                Err(reason) => self.destination = Some(Err(reason)),
+                Err(reason) => {
+                    self.trace("activation", Some(reason));
+                    self.destination = Some(Err(reason));
+                }
             }
         }
         Some(done)
@@ -65,8 +90,12 @@ impl Background {
     ) -> Result<(), &'static str> {
         self.undo = None;
         let mut field = destination?;
-        field.prepare_delivery()?;
-        field.insert(text)?;
+        let prepared = field.prepare_delivery();
+        self.trace_field("prepare", prepared.as_ref().err().copied(), Some(&field));
+        prepared?;
+        let result = field.insert(text);
+        self.trace_field("insert", result.as_ref().err().copied(), Some(&field));
+        result?;
         if self.using_memory {
             self.remembered = Some(field.after_insert());
         }
@@ -200,6 +229,12 @@ impl Background {
         } else {
             Some(Field::capture())
         };
+        self.trace(
+            "capture",
+            self.destination
+                .as_ref()
+                .and_then(|d| d.as_ref().err().copied()),
+        );
         self.check_focus();
         self.next_check = None;
         self.show(lang, Mode::Recording);
@@ -210,8 +245,9 @@ impl Background {
     }
 
     pub fn invalidate(&mut self) {
-        if let Some(dest @ Ok(_)) = &mut self.destination {
-            *dest = Err(focus::CHANGED);
+        if matches!(self.destination, Some(Ok(_))) {
+            self.trace("focus_or_session_event", Some(focus::CHANGED));
+            self.destination = Some(Err(focus::CHANGED));
         }
     }
 
@@ -219,12 +255,14 @@ impl Background {
         if let Some(Ok(field)) = &self.destination
             && let Err(reason) = field.check()
         {
+            self.trace("focus_check", Some(reason));
             self.destination = Some(Err(reason));
         }
     }
 
     pub fn transcribing(&mut self, lang: Language) {
         if self.in_progress() {
+            self.trace("transcribing", None);
             self.check_focus();
             self.show(lang, Mode::Processing);
         }
@@ -239,6 +277,7 @@ impl Background {
     }
 
     pub fn cancel(&mut self) {
+        self.diagnostics = None;
         self.using_memory = false;
         if self.destination.take().is_some() {
             self.close_indicator();
@@ -251,6 +290,7 @@ impl Background {
         desktop: &mut controls::Desktop,
         message: &mut String,
     ) {
+        self.trace("before_delivery", None);
         let Some(destination) = self.destination.take() else {
             return;
         };
@@ -259,6 +299,7 @@ impl Background {
                 let text = text.trim();
                 desktop.last = text.to_owned();
                 let result = self.insert_transcript(destination, text);
+                self.trace("delivery_result", result.as_ref().err().copied());
                 self.using_memory = false;
                 match result {
                     Ok(()) => {

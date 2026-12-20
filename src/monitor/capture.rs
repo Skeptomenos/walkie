@@ -27,6 +27,7 @@ pub(super) struct Request {
     transport: Arc<AtomicU8>,
     latch_mask: u8,
     led: crate::lights::Profile,
+    profile: usize,
 }
 
 impl Panel {
@@ -37,6 +38,7 @@ impl Panel {
         transport: Arc<AtomicU8>,
         latch_mask: u8,
         led: crate::lights::Profile,
+        profile: usize,
     ) -> Result<mpsc::Receiver<Capture>> {
         let (events, rx) = mpsc::channel();
         self.requests
@@ -48,6 +50,7 @@ impl Panel {
                 transport,
                 latch_mask,
                 led,
+                profile,
             })
             .map_err(|_| "USB nicht verfügbar")?;
         Ok(rx)
@@ -206,7 +209,10 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
     let debug = job.debug;
     let mut trace = debug.then(|| Vec::with_capacity(2640));
     let started = std::time::SystemTime::now();
-    port.4 = u16::MAX;
+    if let Ok(mut log) = port.3.journal.lock() {
+        log.start(debug);
+    }
+    port.4 = u32::MAX;
     let mut link = Console(BufReader::new(&mut port.0));
     let latch = if job.transport.load(Ordering::Relaxed) == 1 {
         "True"
@@ -214,10 +220,11 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
         "False"
     };
     let command = format!(
-        "_walkie_lab['stream'](0,True,{latch},{},({},{}),fx_pos,sam_pos)",
+        "_walkie_lab['stream'](0,True,{latch},{},({},{}),fx_pos,sam_pos,{})",
         job.latch_mask,
         crate::lights::reader(job.led[1]),
-        crate::lights::reader(job.led[2])
+        crate::lights::reader(job.led[2]),
+        if debug { "True" } else { "False" }
     );
     link.send(&command)?;
     let mut echo = vec![0; command.len() + 2];
@@ -258,7 +265,10 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 "peak_pcm":meter.peak,"rms_dbfs":meter.rms_db(),"clipped":meter.clipped,
                 "packets":meter.packets,"sequence_errors":meter.sequence_errors,
                 "timing_errors":meter.timing_errors,"estimated_missing_blocks":meter.missing_blocks,
-                "trace_columns":["sample_offset","trim_adc","grip_0_255","keys_mask","fx_at_setup_plus_one","sample_at_setup"],
+                "led_profile":crate::controls::PROFILES[job.profile],
+                "led_rules":crate::lights::rules(job.led),
+                "led_readback":"PWM enable bits, not optical. Bit 0 = lamp 1. FX 1 unknown; FX valid mask 14, SAM valid mask 15. Commands ignored when manual=0.",
+                "trace_columns":["sample_offset","trim_adc","grip_0_255","keys_mask","fx_at_setup_plus_one","sample_at_setup","continuous","manual","fx_command","sam_command","brightness_pct","fx_pwm_on","sam_pwm_on"],
                 "trace":samples,"trim_endpoints":[11,4089],"rejected":rejected
             }));
             return Ok(crate::audio::Take {
@@ -278,12 +288,13 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
         }
         link.take(&mut packet[4..])?;
         meter.push(&packet).map_err(|_| "Ungültiges Audiopaket")?;
-        if packet[14] == 1 {
+        let latched = packet[14] & 1 != 0;
+        if latched {
             let _ = job
                 .transport
                 .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
         }
-        if !interrupted && packet[14] == 1 && missing_input(&meter) {
+        if !interrupted && latched && missing_input(&meter) {
             silent = true;
         }
         if !interrupted
@@ -331,6 +342,17 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 packet[11].into(),
                 packet[12].into(),
                 (packet[13] & 15).into(),
+                latched.into(),
+                (packet[15] >> 7).into(),
+                (packet[15] & 15).into(),
+                (packet[13] >> 4).into(),
+                if packet[15] & 128 == 0 {
+                    0
+                } else {
+                    u64::from(job.led[1 + usize::from(latched)].3) * 25
+                },
+                (packet[14] & 14).into(),
+                (packet[14] >> 4).into(),
             ]);
         }
         if !cancel.load(Ordering::Relaxed) {

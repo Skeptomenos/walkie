@@ -59,17 +59,23 @@ fn parse(line: &str) -> Option<Sample> {
     })
 }
 
-type LampSignal = Arc<std::sync::atomic::AtomicU16>;
+mod led_log;
+#[derive(Default)]
+struct Lamps {
+    signal: std::sync::atomic::AtomicU32,
+    journal: std::sync::Mutex<led_log::Journal>,
+}
+type LampSignal = Arc<Lamps>;
 struct Port(
     std::fs::File,
     libc::termios,
     Option<Instant>,
     LampSignal,
-    u16,
+    u32,
 );
 impl Drop for Port {
     fn drop(&mut self) {
-        if self.4 != 0 {
+        if self.4 & 0xffff != 0 {
             let _ = self
                 .0
                 .write_all(b"ui.led_control(1);ui.leds(fx_pos,sam_pos)\r");
@@ -134,23 +140,27 @@ impl Port {
             if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
                 return Err("USB-Konfiguration fehlgeschlagen");
             }
-            Ok(Self(f, original, None, signal, u16::MAX))
+            Ok(Self(f, original, None, signal, u32::MAX))
         }
     }
     fn read_sample(&mut self, lab: bool) -> Result<Sample, &'static str> {
         let err = "Keine Sensordaten · USB prüfen";
-        let next = self.3.load(Ordering::Relaxed);
+        let next = self.3.signal.load(Ordering::Relaxed);
+        let probe = next != self.4 && next >> 24 != 0;
         if next != self.4 {
             self.4 = next;
-            if next == 0 {
+            if next & 0xffff == 0 {
                 self.0
                     .write_all(b"ui.led_control(1);ui.leds(fx_pos,sam_pos);")
                     .map_err(|_| err)?;
             } else {
                 let mask = next & 255;
-                let level = f32::from(next >> 8) / 4.;
+                let level = f32::from(next.to_le_bytes()[1]) / 4.;
                 write!(self.0,"ui.led_control(0);[ui.led_level(i,{level} if {mask}&(1<<i) else 0) for i in range(8)];").map_err(|_|err)?;
             }
+        }
+        if probe {
+            self.0.write_all(b"print('P:',[list(__import__('struct').unpack('<HH',__import__('uctypes').bytes_at(0x400a800c+i*20,4))) for i in range(5)]);").map_err(|_|err)?;
         }
         let measure = self.2.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
         if measure {
@@ -178,6 +188,9 @@ impl Port {
             if buf[..used].ends_with(b">>> ") {
                 let text = std::str::from_utf8(&buf[..used]).map_err(|_| err)?;
                 let mut sample = text.lines().find_map(parse).ok_or(err)?;
+                if probe && let Ok(mut log) = self.3.journal.lock() {
+                    log.observe(led_log::observation(next, text));
+                }
                 if measure {
                     sample.battery_mv = Some(
                         text.lines()
@@ -292,9 +305,21 @@ impl Panel {
             }
         }
     }
-    pub fn lights(&self, frame: Option<(u8, u8)>) {
-        self.signal.store(
-            frame.map_or(0, |(mask, level)| u16::from_le_bytes([mask, level])),
+    pub fn finish_led_log(
+        &self,
+        file: std::fs::File,
+        outcome: &str,
+        diagnostics: &[serde_json::Value],
+    ) -> bool {
+        self.signal
+            .journal
+            .lock()
+            .is_ok_and(|mut log| log.finish(file, outcome, diagnostics).is_ok())
+    }
+    pub fn lights(&self, frame: Option<(u8, u8)>, event: usize, debug: bool) {
+        let (mask, level) = frame.unwrap_or_default();
+        self.signal.signal.store(
+            u32::from_le_bytes([mask, level, event as u8, u8::from(debug)]),
             Ordering::Relaxed,
         );
     }

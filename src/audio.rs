@@ -53,6 +53,7 @@ pub enum Output {
 }
 
 pub struct Completed {
+    pub led_log: Option<std::fs::File>,
     pub output: Output,
     pub debug_failed: bool,
 }
@@ -106,8 +107,21 @@ pub fn process(mut take: Take, raw: bool) -> Completed {
     } else {
         None
     };
+    let led_log = saved
+        .as_ref()
+        .filter(|_| take.metadata.is_some())
+        .and_then(|path| {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(path.with_extension("events.jsonl"))
+                .ok()
+        });
     Completed {
-        debug_failed: take.metadata.is_some() && saved.is_none(),
+        debug_failed: take.metadata.is_some() && led_log.is_none(),
+        led_log,
         output: match result {
             None => Output::Raw(
                 saved.ok_or_else(|| "WAV konnte nicht gespeichert werden".into()),

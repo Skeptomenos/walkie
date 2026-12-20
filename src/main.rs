@@ -268,6 +268,7 @@ impl State {
             self.transport.clone(),
             self.desktop.latch_mask(),
             self.desktop.lights.profiles[self.desktop.profile],
+            self.desktop.profile,
         ) {
             Ok(events) => {
                 self.standby = Some(UsbSession {
@@ -297,6 +298,7 @@ impl State {
             Ok(monitor::Capture::Ready) => session.ready = true,
             Ok(monitor::Capture::Started) => {
                 session.active = true;
+                self.background.diagnostics = self.debug.then(Vec::new);
                 if !self.raw && self.background.has_external_target() {
                     self.refresh_permission();
                     self.background.begin(self.desktop.language);
@@ -521,8 +523,33 @@ impl State {
         self.finish_job(event);
     }
     fn complete_usb(&mut self, done: audio::Completed) {
+        let recovery = self.background.recovery.len();
+        let outcome = match &done.output {
+            audio::Output::Raw(Ok(_), _) => "raw_saved",
+            audio::Output::Transcript(Ok(t)) if !t.trim().is_empty() => {
+                if self.background.in_progress() {
+                    "inserted"
+                } else {
+                    "local_draft"
+                }
+            }
+            _ => "no_output",
+        };
         self.finish_usb(done.output);
-        if done.debug_failed {
+        let diagnostics = self.background.diagnostics.take().unwrap_or_default();
+        let outcome = if self.background.recovery.len() > recovery {
+            "recovery"
+        } else {
+            outcome
+        };
+        if done.debug_failed
+            || done.led_log.is_some_and(|file| {
+                !self
+                    .sensors
+                    .as_ref()
+                    .is_some_and(|p| p.finish_led_log(file, outcome, &diagnostics))
+            })
+        {
             if !self.message.is_empty() {
                 self.message.push('\n');
             }
@@ -967,7 +994,7 @@ fn main() {
             "quit" => handle.update(|s, tx| {
                 paste::poll(tx, true);
                 if let Some(panel) = &s.sensors {
-                    panel.lights(None);
+                    panel.lights(None, 0, false);
                 }
                 // Give the RAM reader a chance to restore the mic before the
                 // process exits, including a grip racing the tray command.
