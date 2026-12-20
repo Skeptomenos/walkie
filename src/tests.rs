@@ -11,6 +11,9 @@ thread_local! {
 }
 pub(super) struct Field(u32);
 impl Field {
+    pub fn paste_confirmed(&self, _: usize) -> bool {
+        false
+    }
     pub fn dictation() -> Result<Self, &'static str> {
         Self::capture()
     }

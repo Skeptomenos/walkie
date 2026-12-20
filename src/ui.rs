@@ -607,6 +607,9 @@ const LAB_GAP: f32 = 9.;
 const LAB_TOOL_HEIGHT: f32 = 33.;
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if s.desktop.page == 7 {
+        return crate::indicator::states(cx.is_reduced_motion());
+    }
     let (width, height) = cx.window_size();
     let muted = rgb(0xc3c6bc);
     let orange = rgb(0xff6020);

@@ -28,6 +28,8 @@ pub(super) struct Background {
     pub style: indicator::Style,
     indicator: Option<OverlayHandle<Indicator>>,
     clear_at: Option<Instant>,
+    receipt: Option<(Field, usize, Instant, Instant)>,
+    shortcut_processing: bool,
     pub(super) active: bool,
     pub(super) hidden: bool,
     pub(super) unfocused: bool,
@@ -89,10 +91,6 @@ impl Background {
             self.destination = Some(Err(crate::history::REVIEW));
         }
     }
-    pub fn notice(&mut self, lang: Language, reason: &'static str) {
-        self.show(lang, Mode::Notice(reason));
-        self.clear_at = Some(Instant::now() + Duration::from_secs(3));
-    }
     fn trace(&mut self, stage: &str, error: Option<&str>) {
         self.trace_field(stage, error, None);
     }
@@ -153,7 +151,15 @@ impl Background {
         if self.using_memory {
             self.remembered = Some(field.after_insert());
         }
-        if !field.shortcut_only() {
+        if field.shortcut_only() {
+            let now = Instant::now();
+            self.receipt = Some((
+                field,
+                text.encode_utf16().count(),
+                now + Duration::from_millis(55),
+                now + Duration::from_millis(390),
+            ));
+        } else {
             self.undo = Some((field, text.to_owned()));
         }
         Ok(())
@@ -202,7 +208,6 @@ impl Background {
                 _ => "Aktion nicht verfügbar",
             };
             self.show(desktop.language, Mode::Notice(notice));
-            self.clear_at = Some(Instant::now() + Duration::from_secs(2));
         }
     }
     pub fn external(&self) -> bool {
@@ -214,12 +219,17 @@ impl Background {
     }
 
     fn show(&mut self, lang: Language, mode: Mode) {
-        self.clear_at = None;
+        self.receipt = None;
+        self.clear_at = match mode {
+            Mode::Inserted | Mode::Posted => Some(Instant::now() + Duration::from_millis(360)),
+            Mode::Notice(_) => Some(Instant::now() + Duration::from_millis(750)),
+            _ => None,
+        };
         let style = self.style;
         if let Some(hud) = &self.indicator {
             let placement = match mode {
                 Mode::Recording => Some(crate::notch::position(style.width())),
-                Mode::Notice(_) => Some(crate::notch::position(298.)),
+                Mode::Notice(_) => Some(crate::notch::position(style.width())),
                 _ => None,
             };
             if let Some(current) = placement {
@@ -350,7 +360,6 @@ impl Background {
         self.using_memory = false;
         if self.destination.take().is_some() {
             self.show(lang, Mode::Notice(reason));
-            self.clear_at = Some(Instant::now() + Duration::from_secs(4));
         }
     }
 
@@ -384,15 +393,9 @@ impl Background {
                     Ok(()) => {
                         desktop.lights.flash(4);
                         message.clear();
-                        self.show(
-                            desktop.language,
-                            Mode::Notice(if live {
-                                "⌘V ausgelöst"
-                            } else {
-                                "Transkript eingefügt"
-                            }),
-                        );
-                        self.clear_at = Some(Instant::now() + Duration::from_millis(850));
+                        if !live {
+                            self.show(desktop.language, Mode::Inserted);
+                        }
                         return;
                     }
                     Err(reason) => {
@@ -433,7 +436,6 @@ impl Background {
         };
         self.using_memory = false;
         self.show(desktop.language, Mode::Notice(status));
-        self.clear_at = Some(Instant::now() + Duration::from_secs(3));
     }
 }
 
@@ -536,7 +538,21 @@ fn shortcut(s: &mut State, phase: ShortcutPhase) {
 fn stop_shortcut(s: &mut State) {
     if s.background.active && !matches!(s.phase, Phase::Recording(..)) {
         s.background.active = false;
-        s.background.close_indicator();
+        if matches!(s.phase, Phase::Transcribing(_)) {
+            s.background.shortcut_processing = true;
+            s.background.show(s.desktop.language, Mode::Processing);
+        } else {
+            s.background.close_indicator();
+        }
+    }
+    if s.background.shortcut_processing && !matches!(s.phase, Phase::Transcribing(_)) {
+        s.background.shortcut_processing = false;
+        if matches!(s.phase, Phase::Draft(..)) {
+            s.background.close_indicator();
+        } else {
+            s.background
+                .show(s.desktop.language, Mode::Notice("Keine Sprache erkannt"));
+        }
     }
 }
 
@@ -571,8 +587,14 @@ pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
                 };
                 s.history.note = note.into();
                 s.history.commit(e);
-                s.background.show(s.desktop.language, Mode::Notice(note));
-                s.background.clear_at = Some(Instant::now() + Duration::from_secs(2));
+                s.background.show(
+                    s.desktop.language,
+                    if result.is_ok() {
+                        Mode::Inserted
+                    } else {
+                        Mode::Notice(note)
+                    },
+                );
             }
             tx.instant();
         }
@@ -600,6 +622,20 @@ pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
     // Keep an observed focus change latched even if the user switches back.
     // USB wakes stop while Hex works, so also schedule a hidden-window wake.
     let bg = &mut s.background;
+    // Read only: a posted shortcut must never trigger a second insertion.
+    if let Some((field, units, next, end)) = &mut bg.receipt {
+        let now = Instant::now();
+        if now < *next {
+            tx.wake_after(*next - now);
+        } else if crate::paste::live_read() && field.paste_confirmed(*units) {
+            bg.show(s.desktop.language, Mode::Inserted);
+        } else if now >= *end || !field.frontmost() {
+            bg.show(s.desktop.language, Mode::Posted);
+        } else {
+            *next = now + Duration::from_millis(70);
+            tx.wake_after(Duration::from_millis(70));
+        }
+    }
     if matches!(bg.destination, Some(Ok(_))) {
         let now = Instant::now();
         if bg.next_check.is_none_or(|at| now >= at) {

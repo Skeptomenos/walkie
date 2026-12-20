@@ -1,4 +1,4 @@
-use crate::{Language, label, rgb};
+use crate::{Language, rgb};
 use rune::{Color, Cx, El, Tx, col, row};
 use std::time::Duration;
 
@@ -72,6 +72,8 @@ pub enum Mode {
     Off,
     Recording,
     Processing,
+    Inserted,
+    Posted,
     Closing,
     Notice(&'static str),
 }
@@ -83,6 +85,7 @@ pub struct Indicator {
     peaks: [u16; 32],
     usb: bool,
     mode: Mode,
+    frozen: bool,
     lang: Language,
     previous: Option<f64>,
     age: f32,
@@ -98,7 +101,7 @@ impl Indicator {
     pub fn set(&mut self, mode: Mode, lang: Language) {
         if mode == Mode::Recording {
             // Reverse an in-flight close from its current width.
-            let open = if self.mode == Mode::Closing {
+            let open = if matches!(self.mode, Mode::Closing | Mode::Processing) {
                 self.open
             } else {
                 0.
@@ -111,12 +114,21 @@ impl Indicator {
             };
         }
         self.lang = lang;
+        if self.mode == Mode::Off {
+            self.previous = None;
+        }
         self.mode = mode;
+        self.frozen = false;
         self.age = 0.;
         self.target = 0.;
     }
 
     pub fn close(&mut self) {
+        // Let the overlay fade the last lights without flashing the old plot.
+        if self.mode == Mode::Processing {
+            self.frozen = true;
+            return;
+        }
         self.set(Mode::Closing, self.lang);
     }
 
@@ -176,7 +188,10 @@ impl Indicator {
 }
 
 pub fn poll(s: &mut Indicator, now: f64, tx: &mut Tx) -> bool {
-    if matches!(s.mode, Mode::Off | Mode::Notice(_)) {
+    if s.frozen
+        || s.mode == Mode::Off
+        || (matches!(s.mode, Mode::Inserted | Mode::Posted | Mode::Notice(_)) && s.age >= 0.24)
+    {
         return false;
     }
     let dt = s
@@ -224,6 +239,37 @@ pub fn view(s: &Indicator, cx: &mut Cx<Indicator>) -> El {
     display(s, cx.is_reduced_motion())
 }
 
+pub fn states(reduced: bool) -> El {
+    let mut sheet = col()
+        .w_full()
+        .h_full()
+        .center()
+        .gap(10.)
+        .fill(rgb(0xd5d6d3));
+    for (mode, age) in [
+        (Mode::Recording, 0.),
+        (Mode::Processing, 0.42),
+        (Mode::Inserted, 0.25),
+        (Mode::Posted, 0.25),
+        (Mode::Notice("Keine Sprache erkannt"), 0.25),
+    ] {
+        let mut s = Indicator {
+            open: 1.,
+            mode,
+            age,
+            ..Default::default()
+        };
+        if mode == Mode::Recording {
+            for i in 0..32 {
+                s.peak(if i % 10 < 6 { 5600 } else { 10 });
+                s.advance(0.034);
+            }
+        }
+        sheet = sheet.child(display(&s, reduced));
+    }
+    sheet
+}
+
 fn lab_level(sample: u16) -> f32 {
     ((20. * (f32::from(sample) / 32768.).log10() + 80.) / 80.).clamp(0., 1.)
 }
@@ -242,9 +288,7 @@ fn wave(s: &Indicator, p: f32, reduced: bool, message: &str) -> El {
             break;
         }
         let height = if reduced {
-            4.
-        } else if s.mode == Mode::Processing {
-            3. + 6. * (s.age * 8. - i as f32 * 0.22).sin().powi(4)
+            3. + lab_level(sample) * 10.
         } else {
             (24. * lab_level(sample)).max(3.)
         };
@@ -258,6 +302,89 @@ fn wave(s: &Indicator, p: f32, reduced: bool, message: &str) -> El {
         );
     }
     plot
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+// Keep the notch-side edge fixed as the instrument folds down to a switch.
+fn signal(s: &Indicator, reduced: bool, message: &str) -> El {
+    let processing = s.mode == Mode::Processing;
+    let t = if reduced { 1. } else { ease(s.age / 0.18) };
+    let from = if processing { s.style.width() } else { 62. };
+    let width = from + ((if processing { 62. } else { 32. }) - from) * t;
+    let x = if s.docked {
+        SIZE.0 - width
+    } else {
+        (SIZE.0 - width) * 0.5
+    };
+    let h = if processing { 22. } else { 22. - 4. * t };
+    let mut face = row()
+        .absolute(x, (SIZE.1 - h) * 0.5)
+        .size(width, h)
+        .radius(h / 2.)
+        .fill(rgb(0x171816))
+        .label(s.lang.text(message));
+    let ivory = rgb(0xfff8e6);
+    if processing {
+        // A white pulse crosses five fixed LED positions. No implied progress.
+        for i in 0..5 {
+            let offset = i as f32 - 2.;
+            let energy = if reduced {
+                if i == 2 { 1. } else { 0.25 }
+            } else {
+                (1. - (offset - 2.4 * (s.age * 5. - 1.57).sin()).abs() / 1.75).max(0.)
+            };
+            let height = 4. + 8. * energy;
+            face = face.child(
+                col()
+                    .absolute(
+                        width * 0.5 + offset * (width - 22.) / 5. - 2.,
+                        (h - height) * 0.5,
+                    )
+                    .size(4., height)
+                    .radius(2.)
+                    .fill(mix(rgb(0x777871), ivory, energy)),
+            );
+        }
+    } else {
+        let on = s.mode == Mode::Inserted;
+        let posted = s.mode == Mode::Posted;
+        let slide = if reduced {
+            1.
+        } else {
+            ease((s.age - 0.045) / 0.16)
+        };
+        let colour = if on {
+            mix(rgb(0x474942), rgb(0x48df86), slide)
+        } else if posted {
+            ivory
+        } else {
+            rgb(0xff722d)
+        };
+        let track = col()
+            .absolute(3., (h - 12.) / 2.)
+            .size(width - 6., 12.)
+            .radius(6.)
+            .fill(colour);
+        let stop = if on {
+            1.
+        } else if posted {
+            0.5
+        } else {
+            0.
+        };
+        face = face.child(track).child(
+            col()
+                .absolute(5. + (width - 18.) * slide * stop, (h - 8.) / 2.)
+                .size(8., 8.)
+                .radius(4.)
+                .fill(rgb(0x171816)),
+        );
+    }
+    row().size(SIZE.0, SIZE.1).child(face)
 }
 
 pub fn display(s: &Indicator, reduced: bool) -> El {
@@ -277,18 +404,12 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
     let lamp = |color| col().size(9., 9.).radius(4.5).fill(color);
     let message = match s.mode {
         Mode::Off => return root,
-        Mode::Notice(key) => {
-            return root.child(case(298.).child(
-                face(298.).center().gap(9.).child(lamp(orange)).child(label(
-                    s.lang.text(key),
-                    13.,
-                    550.,
-                    ivory,
-                )),
-            ));
-        }
+        Mode::Notice(key) => return signal(s, reduced, key),
+        Mode::Inserted => return signal(s, reduced, "Transkript eingefügt"),
+        Mode::Posted => return signal(s, reduced, "⌘V ausgelöst"),
+        Mode::Processing => return signal(s, reduced, "Walkie · Hex …"),
         Mode::Recording => "Walkie · Aufnahme",
-        Mode::Processing | Mode::Closing => "Walkie · Hex …",
+        Mode::Closing => "Walkie · Hex …",
     };
     let p = if reduced { 1. } else { s.open };
     if s.style == Style::Wave {
@@ -308,47 +429,13 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
         panel = panel.child(col().absolute(24., 4.).size(1., 18.).fill(rgb(0x484944)));
     }
     if s.style == Style::Lab {
-        let peak = *s.peaks[26..].iter().max().unwrap();
-        let db = |v: u16| 20. * (f32::from(v) / 32768.).log10();
-        let reading = match s.mode {
-            Mode::Processing | Mode::Closing => "HEX".into(),
-            _ if !s.usb => "REC".into(),
-            _ if peak >= 32767 => "CLIP".into(),
-            _ if peak == 0 => "−∞".into(),
-            _ => format!("{:.1}", db(peak)),
-        };
-        let dim = rgb(0xadafa8);
-        if width > 82. {
-            let unit = if s.usb && s.mode == Mode::Recording {
-                "dBFS"
-            } else {
-                "WALKIE"
-            };
-            panel = panel.child(
-                col()
-                    .absolute(32., 0.)
-                    .size(41., 26.)
-                    .center()
-                    .child(label(
-                        &reading,
-                        12.,
-                        600.,
-                        if reading == "CLIP" {
-                            rgb(0xff4433)
-                        } else {
-                            ivory
-                        },
-                    ))
-                    .child(label(unit, 8., 550., dim)),
-            );
-        }
         for (i, &sample) in s.peaks.iter().enumerate() {
-            let x = 79. + i as f32 * 3.8;
+            let x = 31. + i as f32 * 5.4;
             if x + 9. > width {
                 break;
             }
             let level = lab_level(sample);
-            let h = if reduced { 1. } else { (level * 20.).max(1.) };
+            let h = (level * if reduced { 10. } else { 20. }).max(1.);
             let color = if sample >= 32767 {
                 rgb(0xff4433)
             } else if level > 0.15 {
@@ -369,11 +456,6 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
         }
         let x = column as f32 / (COLUMNS / 2) as f32;
         let (a, b) = s.traces(x, reduced);
-        let scan = if s.mode == Mode::Processing && !reduced {
-            (1. - (x.abs() - (s.age * 4.).cos().abs()).abs() * 6.).max(0.)
-        } else {
-            0.
-        };
         for line in -4..=4 {
             let energy = |height: f32| (1. - (height - line as f32).abs() / 1.32).max(0.).powi(2);
             let white = energy(a);
@@ -381,11 +463,6 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
             let strength = (0.38 + 0.62 * (a - b).abs().min(1.)) * (1. - 0.68 * x.powi(6));
             let tint = mix(orange, ivory, white / (white + amber + 0.001));
             let color = mix(off, tint, white.max(amber) * strength);
-            let color = if line == 0 {
-                mix(color, ivory, scan)
-            } else {
-                color
-            };
             panel = panel.child(
                 col()
                     .absolute(28. + half + offset - 1., 12. + line as f32 * 2.5)
@@ -402,6 +479,29 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
 mod tests {
     use super::*;
 
+    #[test]
+    fn terminal_signals_settle_and_new_takes_reset_their_clock() {
+        for mode in [
+            Mode::Inserted,
+            Mode::Posted,
+            Mode::Notice("Keine Sprache erkannt"),
+        ] {
+            let mut s = Indicator::default();
+            s.set(Mode::Recording, Language::German);
+            s.set(Mode::Processing, Language::German);
+            s.set(mode, Language::German);
+            for i in 0..24 {
+                poll(&mut s, i as f64 / 60., &mut Tx::default());
+            }
+            assert!(!poll(&mut s, 1., &mut Tx::default()));
+            for reduced in [true, false] {
+                let _ = display(&s, reduced);
+            }
+            s.set(Mode::Recording, Language::German);
+            assert_eq!(s.age, 0.);
+            assert!(poll(&mut s, 2., &mut Tx::default()));
+        }
+    }
     #[test]
     fn transparent_wave_fits_the_reserved_menu_space() {
         let s = Indicator::default();

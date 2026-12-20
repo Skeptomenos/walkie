@@ -596,14 +596,14 @@ impl State {
             "inserted" => "Eingefügt",
             _ => "Nicht transkribiert",
         };
-        if let Some(entry) = &self.history.active {
-            if outcome == "local_draft" && entry.review {
-                self.message = history::REVIEW.into();
-            }
-            if matches!(outcome, "inserted" | "shortcut") && entry.gaps > 0 {
-                self.background
-                    .notice(self.desktop.language, "USB-Lücke überbrückt");
-            }
+        if outcome == "local_draft"
+            && self
+                .history
+                .active
+                .as_ref()
+                .is_some_and(|entry| entry.review)
+        {
+            self.message = history::REVIEW.into();
         }
         self.history.finish(
             status,
@@ -879,6 +879,7 @@ const DEFAULT_SIZE: (f32, f32) = (766., 560.);
 fn app() -> AppSpec<State> {
     AppSpec {
         scenes: &[
+            ("indicator-states", |s| s.desktop.page = 7),
             ("control", |s| s.desktop.page = 1),
             ("desktop", |s| {
                 let mut panel = monitor::Panel::open(None);

@@ -822,6 +822,14 @@ impl Field {
     pub fn frontmost(&self) -> bool {
         front_pid() == Some(self.pid)
     }
+    pub fn paste_confirmed(&self, units: usize) -> bool {
+        self.caret.location >= 0
+            && self.frontmost()
+            && Self::dictation().is_ok_and(|next| {
+                self.same_editor(&next)
+                    && self.caret.location.checked_add_unsigned(units) == Some(next.caret.location)
+            })
+    }
 
     pub fn app_name(&self) -> String {
         app_name(self.pid)

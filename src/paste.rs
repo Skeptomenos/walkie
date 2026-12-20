@@ -238,6 +238,14 @@ pub fn send(
     })
 }
 
+pub fn live_read() -> bool {
+    PENDING.with_borrow(|slot| {
+        slot.as_ref()
+            .and_then(|r| r.provider.as_ref())
+            .is_some_and(|p| p.ivars().read.load(Ordering::Acquire))
+    })
+}
+
 pub fn poll(tx: &mut rune::Tx, flush: bool) {
     PENDING.with_borrow_mut(|pending| {
         let Some(old) = pending.as_ref() else { return };
