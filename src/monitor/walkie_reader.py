@@ -46,12 +46,12 @@ def pack_four(samples: int, clock: int, slot: int, packet) -> int:
             return 0
     return 1
 
-def stream(limit, push=False):
+def stream(limit, push=False, latched=False, latch_mask=0, led=3):
     base = 0x50000000
     def reg(addr):
         return struct.unpack('<I', uctypes.bytes_at(addr, 4))[0]
     saved = reg(base+12) & 0xffffff
-    if not 1 <= limit <= 26367 or saved & 0x1ff01 != 0x901:
+    if limit < 0 or (not limit and not push) or saved & 0x1ff01 != 0x901:
         raise ValueError('control')
     if reg(base+4) != 0x50200010 or reg(base) >> 9 != 0x20008c00 >> 9:
         raise ValueError('source')
@@ -62,6 +62,7 @@ def stream(limit, push=False):
     pkt[:4] = b'WL01'
     channels = []
     armed = False
+    lighting = False
     try:
         for _ in range(3):
             ch = rp2.DMA()
@@ -79,11 +80,14 @@ def stream(limit, push=False):
         start = ticks()
         slot = 0
         sent = 0
+        released = False
+        prior_keys = 0
+        step = 0
         armed = True
         if not attach(table, select.channel):
             raise ValueError('phase')
-        while sent < limit:
-            if diff(ticks(), start) > min(60500, 500+limit*3):
+        while not limit or sent < limit:
+            if diff(ticks(), start) > 1000:
                 raise ValueError('deadline')
             available = ((reg(cursor)-stamps)//4-slot) & 15
             if available < 4:
@@ -93,17 +97,42 @@ def stream(limit, push=False):
             slot = (slot+4) & 15
             struct.pack_into('<I', pkt, 4, sent)
             if sent % 10 == 0:
+                start = ticks()
                 keys = (1-ui.sw(0)) + 2*(1-ui.sw(1)) + 4*(1-ui.sw(2))
                 struct.pack_into('<HBBBB', pkt, 8, ui.adc()[3], min(255,max(0,int(ui.handle_raw()*255))), keys, fx_pos+1, sam_pos)
-                if push and pkt[10] < 25:
-                    break
+                if push:
+                    if keys & ~prior_keys & latch_mask:
+                        latched = True
+                    prior_keys = keys
+                    pkt[14] = int(latched)
+                    if latched and led != 3 and (not lighting or sent % 70 == 0):
+                        if not lighting:
+                            lighting = True
+                            ui.led_control(0)
+                        mask = 15 if led == 2 else 1 << (step if led == 0 else 3-step)
+                        for lamp in range(4):
+                            ui.led_level(lamp, 255 if mask & (1 << lamp) else 0)
+                        pkt[15] = 128 | mask
+                        step = (step+1) & 3
+                    if pkt[10] < 25:
+                        released = True
+                        if not latched:
+                            break
+                    elif released and pkt[10] >= 77:
+                        break
             if send(pkt) != 288:
                 raise ValueError('short write')
             sent += 1
+    except KeyboardInterrupt:
+        if not push:
+            raise
     finally:
         if armed:
             restore(saved)
             time.sleep_us(100)
         for ch in channels:
             ch.close()
+        if lighting:
+            ui.led_control(1)
+            ui.leds(fx_pos,sam_pos)
     print('WALKIE_DONE',sent,reg(base+12)&0x1ffff == saved&0x1ffff)

@@ -116,9 +116,12 @@ pub(super) fn control_center(s: &State, width: f32) -> El {
                 ink(),
             )),
     );
-    for j in 0..6 {
+    for j in 0..ACTIONS.len().div_ceil(2) {
         let mut r = row().gap(1.).w_full().grow(1.);
         for i in [2 * j, 2 * j + 1] {
+            if i >= ACTIONS.len() {
+                break;
+            }
             let name = lang.text(ACTIONS[i]);
             let selected = d.dragging.or(d.selected) == Some(i);
             let item = col()
@@ -126,7 +129,7 @@ pub(super) fn control_center(s: &State, width: f32) -> El {
                 .w(106.)
                 .grow(1.)
                 .center()
-                .gap(4.)
+                .gap(2.)
                 .role("button")
                 .label(name)
                 .cursor(rune::Cursor::Grab)
@@ -161,7 +164,7 @@ pub(super) fn control_center(s: &State, width: f32) -> El {
                     .color(rgb(0x72746f))
                     .absolute(3., 4.),
                 )
-                .child(rune::icon(action_icon(i), 23.).color(ink()))
+                .child(rune::icon(action_icon(i), 20.).color(ink()))
                 .child(label(name, 11.5, 500., ink()));
             r = r.child(item)
         }
@@ -411,6 +414,10 @@ pub(super) fn action_icon(i: usize) -> &'static rune::Icon {
         8 => symbol!("copy", "M9 9H20V21H9Z M5 15H3V3H14V5"),
         9 => symbol!("next", "M4 5L14 12L4 19Z M18 5V19"),
         10 => symbol!("prev", "M20 5L10 12L20 19Z M6 5V19"),
+        12 => symbol!(
+            "continuous",
+            "M12 12C8 3 2 6 2 12S8 21 12 12S22 3 22 12S16 21 12 12"
+        ),
         _ => symbol!("empty", "M5 12H19"),
     }
 }
@@ -731,6 +738,16 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
         head = head.child(label(&short, 12., 550., Color::WHITE).help(title.clone()));
     }
     if recording {
+        if matches!(s.phase, Phase::Usb(..))
+            && s.transport.load(std::sync::atomic::Ordering::Relaxed) == 1
+        {
+            head = head.child(
+                button(lang.text("Stopp"), true, |s| s.toggle_continuous())
+                    .key("stop-continuous")
+                    .w(74.)
+                    .fill(accent()),
+            );
+        }
         head = head.child(waveform(s, accent()).w(215.))
     } else if matches!(s.phase, Phase::Draft(..)) {
         if !s.raw {
@@ -771,7 +788,11 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
             .grow(1.)
             .min_h(0.)
             .scroll(ScrollSpec { stick_bottom: true })
-            .child(label(text, 16., 400., Color::WHITE).w_full().wrap()),
+            .child(if s.desktop.select_draft && !draft.is_empty() {
+                label(text, 16., 400., ink()).w_full().wrap().fill(accent())
+            } else {
+                label(text, 16., 400., Color::WHITE).w_full().wrap()
+            }),
     );
     if !s.message.is_empty() {
         stage = stage.child(
@@ -925,6 +946,29 @@ pub(super) fn settings(s: &State) -> El {
         .child(languages)
         .child(line())
         .child(styles)
+        .child(line())
+        .child(
+            ["Lauflicht", "Zurück", "Alle an", "Original"]
+                .iter()
+                .enumerate()
+                .fold(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(2.)
+                        .child(label(lang.text("LED · Daueraufnahme"), 15., 550., ink()))
+                        .child(space()),
+                    |r, (i, name)| {
+                        r.child(
+                            button(lang.text(name), s.desktop.led == i as u8, move |s| {
+                                s.set_led(i as u8)
+                            })
+                            .key(format!("led-{i}"))
+                            .w(84.),
+                        )
+                    },
+                ),
+        )
         .child(line())
         .child(
             row()

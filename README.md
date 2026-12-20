@@ -39,7 +39,16 @@ Go to **Einstellungen → Sprache** to switch between **Deutsch** (default) and 
 
 **Microphone** keeps the digital twin visible above the draft. Click a cover to slide it off or back on. **Mode** selects Text or RAW and toggles Debug. **Settings** also controls the one-take RAM buffer. **Sensors** shows grip, motion, and key events. Return to Microphone for USB dictation.
 
-In **Control Center**, choose a profile and gesture. Drag an action from the right onto one of the three highlighted side buttons, or click the action and then the button. The grip stays assigned to recording. Profiles are stored in `~/Library/Application Support/Walkie/controls-v1.json`. **Test** previews physical button gestures without sending anything. The main view’s clickable icons run single-press actions on the local draft. Send uses the selected personal OpenCode session. Physical side buttons do not send or type into other apps.
+In **Control Center**, choose a profile and gesture. Drag an action onto one of the three highlighted side buttons, or click the action and then the button. The grip stays assigned to recording. Profiles are stored in `~/Library/Application Support/Walkie/controls-v1.json`. Existing custom mappings are preserved. **Test** simulates button gestures. Turn it off before using the buttons in another app.
+
+The **Standard** profile uses these defaults:
+
+- **Orange:** press once for Return in the focused editor. This can send a message. Double-press to start continuous recording and double-press again to stop. Neither double-press sends. In Settings choose a forward or reverse LED chase, all four lights, or the original device behavior.
+- **White:** remove the last verifiable Walkie insertion. If the editor or text has changed, Walkie may refuse the operation. It never issues a general Command-Z.
+- **Gray:** insert the last transcript without recording again.
+- **Hold gray for at least 520 ms and release:** start hands-free USB recording. Alternatively, tap gray while holding the grip and then release the grip. Press gray again, squeeze the grip again or click **Stop** in the Microphone view to finish. Walkie inserts the text once after processing. **Continuous** is assignable to any side button. During hands-free recording the initiating button acts as Stop.
+
+Single and double presses are distinguished over 280 ms. During recording, the **While dictating** assignment takes priority. The action library also includes paragraph, Tab, Escape, select all, space, copy, next profile, previous profile and unassigned. Paragraph inserts a newline directly. Copy uses the current selection in an external editor. Key events target the checked app and require Accessibility permission. In Walkie’s Microphone view the buttons act on the local draft; Send uses its locked personal OpenCode destination. Escape cancels an active USB take. For undo, Walkie keeps the last insertion and, for OpenCode, its prior text in memory until replaced or cleared.
 
 In **Audio Lab**, use **Test signal** to preview clipping. With a buffered USB take, choose **Last recording** and compare the original against adaptive or fixed gain (0–12 dB) using Hex A/B. Gain affects only the comparison. WAV export preserves the original.
 
@@ -91,7 +100,9 @@ Recording and sending are disabled in this view. The hardware’s own effects an
 
 In the development build, the orange bars below the microphone show the last 1.8 seconds of USB peak levels while recording. The number shows the highest peak over roughly 200 ms. White bars and **CLIP** indicate overload. The same strip stays visible while you append to a draft.
 
-When Walkie has focus on the Microphone tab, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully before 60 seconds. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. Other tabs pause grip dictation while Walkie has focus. Space still uses Hex's regular input.
+When Walkie has focus on the Microphone tab, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. Other tabs pause grip dictation while Walkie has focus. Space still uses Hex's regular input.
+
+USB takes have no fixed duration. Audio stays in RAM until Stop (about 405 MB per hour before optional lab and debug copies). Available memory limits recording time. Long takes are split for Hex near quiet passages without dropping samples. Transcription starts after Stop. USB inactivity and per-request Hex timeouts still guard against stalled devices or services. Exports exceeding the RIFF size field use RF64.
 
 The first USB attempt streams a WAV in memory to the running Hex desktop API with segment timestamps, Cohere Transcribe 2 and German. Enable **Timestamps in API transcripts** in Hex Labs. This requires `/opt/homebrew/bin/node` (20.3+), the installed model and the Hex SDK. For local debug builds run `npm ci --prefix macos/hex --ignore-scripts`; packaging installs the pinned SDK into the app using npm. The helper starts on demand and is reused. If unavailable, Walkie uses the Hex CLI and its selected model. Gain retries also use the CLI. Each CLI attempt removes its private temporary WAV when Hex returns.
 
@@ -103,7 +114,7 @@ Development build: press **L**, then **P** to opt into a one-take RAM buffer. Pr
 
 The buffer starts off. A completed USB take replaces the previous one; RAW clears it. Press **P** again or hide/close the window to clear the buffer and report. An in-progress comparison or requested export may finish. Existing files remain on disk.
 
-USB dictation makes at most four Hex attempts: original, +9 dB, +15 dB, then peak normalization to −2 dBFS. Each retry starts from the original PCM and respects the same peak ceiling. Walkie skips duplicate gains and stops on text or operational errors. If speech remains undetected, it shows the last measured dial position and suggests a setting or a closer speaking distance. Debug JSON records each attempt. Saved WAVs and RAW mode remain unchanged.
+USB dictation makes at most four Hex attempts per segment: original, +9 dB, +15 dB, then peak normalization to −2 dBFS. Each retry starts from the original PCM and respects the same peak ceiling. Walkie skips duplicate gains and stops on text or operational errors. If speech remains undetected, it shows the last measured dial position and suggests a setting or a closer speaking distance. Debug JSON records each attempt. Saved WAVs and RAW mode remain unchanged.
 
 **DBG (B)** keeps completed USB takes as WAV and JSON in `~/Library/Application Support/Walkie/Debug`. The JSON includes sensor history, packet and level statistics, rejection reasons and, when available, the local Hex result and model. Cancelled or interrupted streams are excluded. Debug defaults off and resets when the window closes.
 
@@ -132,7 +143,7 @@ Walkie limits each OpenCode CLI call to 15 seconds. If a send times out, check t
 bash macos/check.sh
 ```
 
-Packaging runs these checks automatically. The tests use fixtures. For a live check, squeeze the grip, dictate, release, and confirm a second take appends to the same draft. At 60 seconds Walkie ends the take and processes the captured audio. Release and squeeze again to continue. Audio after the cutoff is not captured.
+Packaging runs these checks automatically. The tests use fixtures. For a live check, squeeze the grip, dictate, release, and confirm a second take appends to the same draft. Then start a hands-free take and verify speech on both sides of the one-minute mark. Test Return only in a disposable local editor.
 
 ```sh
 bash macos/package.sh

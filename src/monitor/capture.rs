@@ -4,14 +4,13 @@ use std::{
     io::{BufReader, Read, Write},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
 };
 
 const READER: &str = include_str!("walkie_reader.py");
-const LIMIT: u32 = 26367;
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub(crate) enum Capture {
@@ -24,6 +23,9 @@ pub(super) struct Request {
     debug: bool,
     events: mpsc::Sender<Capture>,
     cancel: Arc<AtomicBool>,
+    transport: Arc<AtomicU8>,
+    latch_mask: u8,
+    led: u8,
 }
 
 impl Panel {
@@ -31,6 +33,9 @@ impl Panel {
         &self,
         cancel: Arc<AtomicBool>,
         debug: bool,
+        transport: Arc<AtomicU8>,
+        latch_mask: u8,
+        led: u8,
     ) -> Result<mpsc::Receiver<Capture>> {
         let (events, rx) = mpsc::channel();
         self.requests
@@ -38,6 +43,9 @@ impl Panel {
                 events,
                 cancel,
                 debug,
+                transport,
+                latch_mask,
+                led,
             })
             .map_err(|_| "USB nicht verfügbar")?;
         Ok(rx)
@@ -113,12 +121,12 @@ fn rejection(meter: &Meter) -> Option<&'static str> {
 }
 
 #[test]
-fn complete_minute_survives_but_gaps_still_fail() {
+fn beyond_one_minute_survives_but_gaps_still_fail() {
     let mut meter = Meter::default();
     let mut packet = [0; PACKET];
     packet[..4].copy_from_slice(b"WL01");
     packet[20] = 128;
-    for seq in 0..LIMIT {
+    for seq in 0..55_000u32 {
         packet[4..8].copy_from_slice(&seq.to_le_bytes());
         for i in 0..4 {
             let pos = 16 + i * 68;
@@ -128,6 +136,7 @@ fn complete_minute_survives_but_gaps_still_fail() {
         meter.push(&packet).unwrap();
     }
     assert_eq!(rejection(&meter), None);
+    assert!(meter.seconds() > 120.);
     meter.timing_errors = 1;
     assert!(rejection(&meter).unwrap().contains("USB-Aussetzer"));
 }
@@ -138,7 +147,15 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
     let mut trace = debug.then(|| Vec::with_capacity(2640));
     let started = std::time::SystemTime::now();
     let mut link = Console(BufReader::new(&mut port.0));
-    let command = format!("_walkie_lab['stream']({LIMIT},True)");
+    let latch = if job.transport.load(Ordering::Relaxed) == 1 {
+        "True"
+    } else {
+        "False"
+    };
+    let command = format!(
+        "_walkie_lab['stream'](0,True,{latch},{},{})",
+        job.latch_mask, job.led
+    );
     link.send(&command)?;
     let mut echo = vec![0; command.len() + 2];
     link.take(&mut echo)?;
@@ -146,13 +163,21 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
         return Err("USB-Start nicht bestätigt");
     }
     let mut meter = Meter::default();
-    let mut pcm = Vec::with_capacity(LIMIT as usize * 256);
-    for _ in 0..=LIMIT {
+    let mut pcm = Vec::new();
+    let mut interrupted = false;
+    loop {
         let mut packet = [0; PACKET];
         link.take(&mut packet[..4])?;
         if &packet[..4] == b"WALK" {
             let trailer = link.prompt()?;
-            if !trailer.starts_with(&format!("IE_DONE {} True\r\n", meter.packets)) {
+            // Ctrl-C may land between a complete packet write and sent += 1.
+            if !(trailer.starts_with(&format!("IE_DONE {} True\r\n", meter.packets))
+                || interrupted
+                    && trailer.starts_with(&format!(
+                        "IE_DONE {} True\r\n",
+                        meter.packets.saturating_sub(1)
+                    )))
+            {
                 return Err("USB-Abschluss nicht bestätigt");
             }
             if cancel.load(Ordering::Relaxed) {
@@ -167,10 +192,9 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 "packets":meter.packets,"sequence_errors":meter.sequence_errors,
                 "timing_errors":meter.timing_errors,"estimated_missing_blocks":meter.missing_blocks,
                 "trace_columns":["sample_offset","trim_adc","grip_0_255","keys_mask","fx_at_setup_plus_one","sample_at_setup"],
-                "trace":samples,"trim_endpoints":[11,4089],"rejected":rejected,"limit_reached":meter.packets==LIMIT
+                "trace":samples,"trim_endpoints":[11,4089],"rejected":rejected
             }));
             return Ok(crate::audio::Take {
-                limit_reached: meter.packets == LIMIT,
                 trim: super::trim_percent(meter.trim),
                 pcm,
                 metadata,
@@ -183,13 +207,33 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
         }
         link.take(&mut packet[4..])?;
         meter.push(&packet).map_err(|_| "Ungültiges Audiopaket")?;
+        if packet[14] == 1 {
+            let _ = job
+                .transport
+                .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
+        }
+        if !interrupted
+            && (job.transport.load(Ordering::Relaxed) == 2 || cancel.load(Ordering::Relaxed))
+        {
+            // MicroPython raises KeyboardInterrupt inside stream; its finally
+            // restores DMA before acknowledging the last complete packet.
+            link.0
+                .get_mut()
+                .write_all(&[3])
+                .map_err(|_| "USB-Schreibfehler")?;
+            interrupted = true;
+        }
         // 15 packets at 128 samples each: one envelope point every 34 ms.
         if meter.packets.is_multiple_of(15) && !cancel.load(Ordering::Relaxed) {
             let twin = super::Twin {
                 trim: Some(super::trim_percent(meter.trim)),
                 grip: f32::from(packet[10]) / 255.,
                 buttons: [4, 2, 1].map(|mask| packet[11] & mask != 0),
-                fx: packet[12],
+                fx: if packet[15] != 0 {
+                    packet[15]
+                } else {
+                    packet[12]
+                },
                 sample: packet[13] + 1,
             };
             let peak = std::mem::take(&mut meter.window_peak);
@@ -201,7 +245,7 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
             && (meter.packets - 1).is_multiple_of(10)
         {
             trace.push([
-                (meter.packets - 1) * 128,
+                u64::from(meter.packets - 1) * 128,
                 meter.trim.into(),
                 packet[10].into(),
                 packet[11].into(),
@@ -215,7 +259,6 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
             }
         }
     }
-    Err("USB-Limit überschritten")
 }
 
 fn prepare(port: &mut Port) -> Result<()> {
@@ -274,7 +317,7 @@ pub(super) fn run(
                 let _ = job.events.send(Capture::Ready);
                 wake();
             }
-            if released && sample.raw >= 0.3 {
+            if released && (sample.raw >= 0.3 || job.transport.load(Ordering::Relaxed) == 1) {
                 if job.cancel.load(Ordering::Relaxed) || job.events.send(Capture::Started).is_err()
                 {
                     break Err("Abgebrochen");

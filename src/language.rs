@@ -65,6 +65,14 @@ impl Language {
             "Einstellungen" => "Settings",
             "Sprache" => "Language",
             "Aufnahmeanzeige" => "Recording indicator",
+            "Daueraufnahme" => "Continuous",
+            "LED · Daueraufnahme" => "Continuous LEDs",
+            "Lauflicht" => "Chase",
+            "Alle an" => "All on",
+            "Stopp" => "Stop",
+            "Alles markiert" => "All selected",
+            "Aktion nicht verfügbar" => "Action unavailable",
+            "USB nicht bereit" => "USB not ready",
             "Punktmatrix" => "Dot matrix",
             "Rote Welle" => "Red wave",
             "Anzeige nicht gespeichert" => "Could not save indicator style",
@@ -218,9 +226,6 @@ impl Language {
             "Vorgang unterbrochen" => "Operation interrupted",
             "Versand unklar · OpenCode vor erneutem Senden prüfen" => {
                 "Delivery uncertain · Check OpenCode before retrying"
-            }
-            "60 s erreicht · Griff lösen und erneut drücken" => {
-                "60 s limit · Release and squeeze again"
             }
             "Debug-Datei unvollständig · Speicher prüfen" => {
                 "Incomplete debug file · Check storage"

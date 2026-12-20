@@ -1,5 +1,5 @@
 //! Field-specific insertion. Only OpenCode's whole-value editor needs a
-//! transient text snapshot. No synthetic keys or clipboard changes.
+//! transient text snapshot. Key events require explicit side-button actions.
 use std::{ffi::c_void, ptr};
 
 pub const PERMISSION: &str = "Bedienungshilfen für Walkie erlauben";
@@ -21,6 +21,15 @@ unsafe extern "C" {
     fn AXUIElementGetPid(element: Ref, pid: *mut i32) -> i32;
     fn AXUIElementSetMessagingTimeout(element: Ref, seconds: f32) -> i32;
     fn AXUIElementCopyAttributeValue(element: Ref, name: Ref, value: *mut Ref) -> i32;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: Ref,
+        name: Ref,
+        param: Ref,
+        value: *mut Ref,
+    ) -> i32;
+    fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
+    fn CGEventSetFlags(event: Ref, flags: u64);
+    fn CGEventPostToPid(pid: i32, event: Ref);
     fn AXUIElementIsAttributeSettable(element: Ref, name: Ref, writable: *mut u8) -> i32;
     fn AXUIElementSetAttributeValue(element: Ref, name: Ref, value: Ref) -> i32;
     fn AXValueGetTypeID() -> usize;
@@ -113,7 +122,7 @@ pub fn request_permission() {
 }
 
 #[repr(C)]
-#[derive(Default, PartialEq)]
+#[derive(Default, PartialEq, Clone, Copy)]
 struct Range {
     location: isize,
     length: isize,
@@ -212,7 +221,7 @@ impl Element {
         Ok(units)
     }
 
-    fn caret(&self) -> Result<Range> {
+    fn selection(&self) -> Result<Range> {
         let value = self.required("AXSelectedTextRange")?;
         let mut range = Range::default();
         // SAFETY: 4 is kAXValueTypeCFRange. Range has the two native CFIndex fields.
@@ -220,11 +229,39 @@ impl Element {
             CFGetTypeID(value.0) != AXValueGetTypeID()
                 || AXValueGetValue(value.0, 4, &mut range) == 0
         } || range.location < 0
-            || range.length != 0
+            || range.length < 0
         {
             return Err(UNSUPPORTED);
         }
         Ok(range)
+    }
+    fn caret(&self) -> Result<Range> {
+        let r = self.selection()?;
+        if r.length == 0 {
+            Ok(r)
+        } else {
+            Err(UNSUPPORTED)
+        }
+    }
+
+    fn set(&self, name: &str, value: &Owned) -> Result<()> {
+        let name = Owned::string(name)?;
+        // SAFETY: all three retained AX/CF objects outlive the setter.
+        if unsafe { AXUIElementSetAttributeValue(self.raw(), name.0, value.0) } == 0 {
+            Ok(())
+        } else {
+            Err(UNCONFIRMED)
+        }
+    }
+}
+
+fn range_value(range: Range) -> Result<Owned> {
+    // SAFETY: kAXValueTypeCFRange copies both CFIndex fields.
+    let raw = unsafe { AXValueCreate(4, &range) };
+    if raw.is_null() {
+        Err(UNSUPPORTED)
+    } else {
+        Ok(Owned(raw))
     }
 }
 
@@ -239,6 +276,7 @@ pub struct Field {
 
 #[derive(PartialEq)]
 enum Write {
+    KeyOnly,
     Selection,
     EmptyValue,
     Composer(Vec<u16>),
@@ -341,6 +379,12 @@ pub fn menu_end(pid: i32) -> Result<f32> {
 
 impl Field {
     pub fn capture() -> Result<Self> {
+        Self::focused(false)
+    }
+    pub fn button_target() -> Result<Self> {
+        Self::focused(true)
+    }
+    fn focused(keys: bool) -> Result<Self> {
         if !trusted() {
             return Err(PERMISSION);
         }
@@ -371,9 +415,15 @@ impl Field {
             return Err(UNSUPPORTED);
         }
         let window = field.element("AXWindow")?;
-        let caret = field.caret()?;
+        let caret = if keys {
+            field.selection()?
+        } else {
+            field.caret()?
+        };
         // Preserve the empty-only policy outside OpenCode's editable combo box.
-        let write = if field.writable("AXSelectedText")? {
+        let write = if keys && (field.writable("AXSelectedText")? || field.writable("AXValue")?) {
+            Write::KeyOnly
+        } else if field.writable("AXSelectedText")? {
             Write::Selection
         } else if field.writable("AXValue")? && field.writable("AXSelectedTextRange")? {
             let count = field.characters()?;
@@ -399,15 +449,16 @@ impl Field {
     }
 
     pub fn check(&self) -> Result<()> {
-        if *self == Self::capture()? {
+        if *self == Self::focused(matches!(self.write, Write::KeyOnly))? {
             Ok(())
         } else {
             Err(CHANGED)
         }
     }
 
-    pub fn insert(self, text: &str) -> Result<()> {
+    pub fn insert(&self, text: &str) -> Result<()> {
         let key = Owned::string(match self.write {
+            Write::KeyOnly => return Err(UNSUPPORTED),
             Write::Selection => "AXSelectedText",
             Write::EmptyValue | Write::Composer(_) => "AXValue",
         })?;
@@ -466,30 +517,125 @@ impl Field {
                             location: *cursor,
                             length: 0,
                         };
-                        let name = Owned::string("AXSelectedTextRange").map_err(|_| UNCONFIRMED)?;
-                        // SAFETY: kAXValueTypeCFRange copies the native range.
-                        let raw = unsafe { AXValueCreate(4, &target) };
-                        if raw.is_null() {
-                            return Err(UNCONFIRMED);
-                        }
-                        let range = Owned(raw);
-                        // SAFETY: only move the verified editor's caret, once.
-                        if unsafe {
-                            AXUIElementSetAttributeValue(self.field.raw(), name.0, range.0)
-                        } != 0
-                        {
-                            return Err(UNCONFIRMED);
-                        }
+                        self.field.set(
+                            "AXSelectedTextRange",
+                            &range_value(target).map_err(|_| UNCONFIRMED)?,
+                        )?;
                         moved = true;
                     }
                     false
                 }
+                Write::KeyOnly => unreachable!(),
             };
             if confirmed {
                 return Ok(());
             }
         }
         Err(UNCONFIRMED)
+    }
+
+    pub fn key(&self, action: usize) -> Result<()> {
+        let (key, flags) = match action {
+            0 if self.caret.length == 0 => (36, 0), // Return
+            4 => (48, 0),
+            5 => (53, 0),
+            6 => (0, 1 << 20),                          // Command-A
+            8 if self.caret.length > 0 => (8, 1 << 20), // Command-C
+            _ => return Err(UNSUPPORTED),
+        };
+        let event = |down| {
+            // SAFETY: null requests a default source. Both events are owned.
+            let raw = unsafe { CGEventCreateKeyboardEvent(ptr::null(), key, down) };
+            if raw.is_null() {
+                return Err(UNSUPPORTED);
+            }
+            // SAFETY: a non-null keyboard event accepts CGEventFlags.
+            unsafe { CGEventSetFlags(raw, flags) };
+            Ok(Owned(raw))
+        };
+        let down = event(true)?;
+        let up = event(false)?;
+        self.check()?;
+        // SAFETY: target only the just-verified process. Never retry a key.
+        unsafe {
+            CGEventPostToPid(self.pid, down.0);
+            CGEventPostToPid(self.pid, up.0);
+        }
+        Ok(())
+    }
+
+    // Never issue a global Undo: it could remove a later user edit.
+    pub fn undo(&self, text: &str) -> Result<()> {
+        let current = Self::button_target()?;
+        if self.pid != current.pid
+            || self.window != current.window
+            || self.field != current.field
+            || current.caret.length != 0
+        {
+            return Err(CHANGED);
+        }
+        let at = self.caret.location;
+        if let Write::Composer(original) = &self.write {
+            let (expected, end) = splice(original, at as usize, text)?;
+            if current.caret.location != end
+                || self.field.required("AXValue")? != Owned::string(&expected)?
+            {
+                return Err(CHANGED);
+            }
+            let value = Owned::string(&String::from_utf16(original).map_err(|_| UNSUPPORTED)?)?;
+            current.check()?;
+            self.field.set("AXValue", &value)?;
+            for delay in [0, 16, 32, 48] {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                if self.field.required("AXValue")? == value {
+                    return self
+                        .field
+                        .set("AXSelectedTextRange", &range_value(self.caret)?);
+                }
+            }
+            return Err(UNCONFIRMED);
+        }
+        let length = text.encode_utf16().count() as isize;
+        if current.caret.location != at + length {
+            return Err(CHANGED);
+        }
+        let expected = Owned::string(text)?;
+        let empty = Owned::string("")?;
+        if self.write == Write::EmptyValue {
+            if self.field.characters()? != length || self.field.required("AXValue")? != expected {
+                return Err(CHANGED);
+            }
+            current.check()?;
+            return self.field.set("AXValue", &empty);
+        }
+        let range = Range {
+            location: at,
+            length,
+        };
+        let param = range_value(range)?;
+        let key = Owned::string("AXStringForRange")?;
+        let mut raw = ptr::null();
+        // SAFETY: request only the inserted range. Copy returns a retained object.
+        if unsafe {
+            AXUIElementCopyParameterizedAttributeValue(self.field.raw(), key.0, param.0, &mut raw)
+        } != 0
+            || raw.is_null()
+        {
+            return Err(UNSUPPORTED);
+        }
+        if Owned(raw) != expected {
+            return Err(CHANGED);
+        }
+        current.check()?;
+        self.field.set("AXSelectedTextRange", &param)?;
+        let selected = Self::button_target()?;
+        if selected.field != self.field
+            || selected.caret != range
+            || self.field.required("AXSelectedText")? != expected
+        {
+            return Err(CHANGED);
+        }
+        self.field.set("AXSelectedText", &empty)
     }
 }
 

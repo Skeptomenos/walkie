@@ -228,7 +228,11 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
         )));
         for j in 0..4 {
             let top = y + j as f32 * 5.5;
-            let lit = j < count;
+            let lit = if count & 128 != 0 {
+                count & (1 << j) != 0
+            } else {
+                j < count
+            };
             front = front
                 .child(part(
                     62.5,
@@ -602,7 +606,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Phase::Idle => ("", ""),
         Phase::Loading => ("Suche …", ""),
         Phase::Usb(_, u) => (
-            if u.active {
+            if u.active && s.transport.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+                "REC ∞"
+            } else if u.active {
                 "USB · REC"
             } else if u.ready {
                 "USB · bereit"

@@ -5,9 +5,29 @@ use super::*;
 thread_local! {
     static FIELD: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static INSERTIONS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static BUTTONS: std::cell::RefCell<Vec<usize>> = const {std::cell::RefCell::new(Vec::new())};
 }
 pub(super) struct Field(u32);
 impl Field {
+    pub fn button_target() -> Result<Self, &'static str> {
+        Self::capture()
+    }
+    pub fn key(&self, action: usize) -> Result<(), &'static str> {
+        self.check()?;
+        BUTTONS.with_borrow_mut(|log| log.push(action));
+        Ok(())
+    }
+    pub fn undo(&self, text: &str) -> Result<(), &'static str> {
+        self.check()?;
+        INSERTIONS.with_borrow_mut(|log| {
+            if log.last().is_some_and(|s| s == text) {
+                log.pop();
+                Ok(())
+            } else {
+                Err(focus::CHANGED)
+            }
+        })
+    }
     pub fn capture() -> Result<Self, &'static str> {
         FIELD.get().map(Self).ok_or(focus::PERMISSION)
     }
@@ -18,11 +38,193 @@ impl Field {
             Err(focus::CHANGED)
         }
     }
-    pub fn insert(self, text: &str) -> Result<(), &'static str> {
+    pub fn insert(&self, text: &str) -> Result<(), &'static str> {
         self.check()?;
         INSERTIONS.with_borrow_mut(|log| log.push(text.to_string()));
         Ok(())
     }
+}
+
+fn physical(s: &mut State, start: std::time::Instant, ms: u64, slot: Option<usize>) {
+    let buttons = [0, 1, 2].map(|i| slot == Some(i));
+    if matches!(s.phase, Phase::Usb(..)) {
+        s.capture_twin = Some(monitor::Twin {
+            buttons,
+            ..Default::default()
+        });
+    } else {
+        s.sensors
+            .get_or_insert_with(|| monitor::Panel::open(None))
+            .simulate_buttons(buttons);
+    }
+    s.side_buttons(
+        &mut rune::Tx::default(),
+        start + std::time::Duration::from_millis(ms),
+    );
+}
+
+#[test]
+fn background_button_library_dispatches_only_the_chosen_action() {
+    FIELD.set(Some(7));
+    let start = std::time::Instant::now();
+    for action in 0..12 {
+        let mut s = State::default();
+        s.desktop.page = 1;
+        s.assign(0, action);
+        s.desktop.page = 0;
+        s.background.hidden = true;
+        s.desktop.last = "Hallo".into();
+        BUTTONS.take();
+        INSERTIONS.take();
+        if action == 1 {
+            s.background.button(2, Field::capture().ok(), &s.desktop);
+        }
+        physical(&mut s, start, 0, None);
+        physical(&mut s, start, 10, Some(0));
+        physical(&mut s, start, 110, None);
+        assert!(BUTTONS.take().is_empty());
+        physical(&mut s, start, 405, None);
+        physical(&mut s, start, 700, None);
+        let keys = BUTTONS.take();
+        let inserted = INSERTIONS.take();
+        match action {
+            0 | 4 | 5 | 6 | 8 => assert_eq!(keys, [action]),
+            2 => assert_eq!(inserted, ["Hallo"]),
+            3 => assert_eq!(inserted, ["\n"]),
+            7 => assert_eq!(inserted, [" "]),
+            9 => assert_eq!(s.desktop.profile, 1),
+            10 => assert_eq!(s.desktop.profile, 4),
+            _ => assert!(keys.is_empty() && inserted.is_empty()),
+        }
+    }
+}
+
+#[test]
+fn delayed_send_cannot_follow_focus_or_leak_from_double_tap() {
+    BUTTONS.take();
+    FIELD.set(Some(8));
+    let mut s = State::default();
+    s.desktop.page = 1;
+    s.desktop.gesture = 1;
+    s.assign(0, 4);
+    s.desktop.page = 0;
+    s.background.hidden = true;
+    let now = std::time::Instant::now();
+    physical(&mut s, now, 0, None);
+    physical(&mut s, now, 20, Some(0));
+    physical(&mut s, now, 80, None);
+    FIELD.set(Some(9));
+    physical(&mut s, now, 410, None);
+    assert!(BUTTONS.take().is_empty());
+    physical(&mut s, now, 600, Some(0));
+    physical(&mut s, now, 650, None);
+    physical(&mut s, now, 720, Some(0));
+    physical(&mut s, now, 790, None);
+    physical(&mut s, now, 1200, None);
+    assert_eq!(BUTTONS.take(), [4]);
+}
+
+#[test]
+fn recording_assignment_latches_once_and_grip_does_not_send() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut s = State::default();
+    FIELD.set(Some(4));
+    BUTTONS.take();
+    let _capture = hidden_take(&mut s);
+    let now = std::time::Instant::now();
+    assert_eq!(s.desktop.latch_mask(), 1);
+    physical(&mut s, now, 0, None);
+    physical(&mut s, now, 10, Some(0));
+    physical(&mut s, now, 65, None);
+    physical(&mut s, now, 100, Some(2));
+    // The device reports the latch before the release gesture reaches the host.
+    s.transport.store(1, Relaxed);
+    physical(&mut s, now, 190, None);
+    assert_eq!(s.transport.load(Relaxed), 1);
+    physical(&mut s, now, 360, Some(2));
+    physical(&mut s, now, 420, None);
+    assert_eq!(s.transport.load(Relaxed), 2);
+    assert!(BUTTONS.take().is_empty());
+}
+
+#[test]
+fn leaving_test_mode_with_a_held_button_cannot_dispatch() {
+    let mut s = State::default();
+    s.desktop.page = 1;
+    s.desktop.test = true;
+    s.background.unfocused = true;
+    FIELD.set(Some(3));
+    BUTTONS.take();
+    let now = std::time::Instant::now();
+    physical(&mut s, now, 0, None);
+    physical(&mut s, now, 50, Some(0));
+    physical(&mut s, now, 120, None);
+    physical(&mut s, now, 430, None);
+    assert_eq!(s.desktop.feedback, "Absenden simuliert");
+    s.desktop.test = false;
+    physical(&mut s, now, 500, Some(0));
+    physical(&mut s, now, 560, None);
+    physical(&mut s, now, 900, None);
+    assert!(BUTTONS.take().is_empty());
+}
+
+#[test]
+fn orange_double_toggles_without_return() {
+    use std::sync::atomic::Ordering::Relaxed;
+    FIELD.set(Some(7));
+    BUTTONS.take();
+    let mut s = State::default();
+    s.background.hidden = true;
+    let (tx, events) = mpsc::channel();
+    s.standby = Some(UsbSession {
+        events,
+        cancel: Default::default(),
+        ready: true,
+        active: false,
+    });
+    let start = std::time::Instant::now();
+    for base in [0, 1000] {
+        physical(&mut s, start, base, None);
+        for ms in [50, 190] {
+            physical(&mut s, start, base + ms, Some(0));
+            physical(&mut s, start, base + ms + 60, None);
+        }
+        physical(&mut s, start, base + 600, None);
+        assert!(BUTTONS.take().is_empty());
+        if base == 0 {
+            assert_eq!(s.transport.load(Relaxed), 1);
+            tx.send(monitor::Capture::Started).unwrap();
+            assert!(s.sync_grip());
+        }
+    }
+    assert_eq!(s.transport.load(Relaxed), 2);
+}
+
+#[test]
+fn gray_hold_starts_and_next_press_stops_without_pasting() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut s = State::default();
+    s.desktop.last = "do not paste".into();
+    let (tx, events) = mpsc::channel();
+    s.standby = Some(UsbSession {
+        events,
+        cancel: Default::default(),
+        ready: true,
+        active: false,
+    });
+    let now = std::time::Instant::now();
+    physical(&mut s, now, 0, None);
+    physical(&mut s, now, 30, Some(2));
+    physical(&mut s, now, 670, None);
+    assert_eq!(s.transport.load(Relaxed), 1);
+    tx.send(monitor::Capture::Started).unwrap();
+    assert!(s.sync_grip());
+    physical(&mut s, now, 800, None);
+    physical(&mut s, now, 900, Some(2));
+    physical(&mut s, now, 990, None);
+    assert_eq!(s.transport.load(Relaxed), 2);
+    assert!(matches!(s.phase, Phase::Usb(..)));
+    assert!(s.previous_draft.is_none());
 }
 
 fn start_take(s: &mut State) -> mpsc::Sender<monitor::Capture> {
@@ -239,7 +441,6 @@ fn hidden_unplug_and_worker_failure_release_the_destination() {
 pub(super) fn usb_result(result: Result<String, String>) -> ResultEvent {
     ResultEvent::Usb(audio::Completed {
         output: audio::Output::Transcript(result),
-        limit_reached: false,
         debug_failed: false,
     })
 }
@@ -461,10 +662,8 @@ fn debug_storage_error_does_not_hide_hex_failure() {
     };
     s.complete(ResultEvent::Usb(audio::Completed {
         output: audio::Output::Transcript(Err("Regler 49 %".into())),
-        limit_reached: true,
         debug_failed: true,
     }));
-    assert!(s.message.contains("60 s"));
     assert!(s.message.contains("49 %") && s.message.contains("Debug"));
 }
 #[test]

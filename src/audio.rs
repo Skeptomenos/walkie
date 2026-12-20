@@ -6,7 +6,6 @@ pub mod lab;
 
 #[derive(Default)]
 pub(crate) struct Take {
-    pub limit_reached: bool,
     pub trim: u8,
     pub pcm: Vec<u8>,
     pub metadata: Option<serde_json::Value>,
@@ -39,7 +38,7 @@ fn save(
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
     let mut file = options.open(&path)?;
-    file.write_all(&wav_header(pcm.len() as u32))?;
+    file.write_all(&file_header(pcm.len() as u64))?;
     file.write_all(pcm)?;
     if let Some(data) = metadata {
         let json = options.open(path.with_extension("json"))?;
@@ -55,7 +54,6 @@ pub enum Output {
 
 pub struct Completed {
     pub output: Output,
-    pub limit_reached: bool,
     pub debug_failed: bool,
 }
 
@@ -109,7 +107,6 @@ pub fn process(mut take: Take, raw: bool) -> Completed {
         None
     };
     Completed {
-        limit_reached: take.limit_reached,
         debug_failed: take.metadata.is_some() && saved.is_none(),
         output: match result {
             None => Output::Raw(
@@ -119,6 +116,22 @@ pub fn process(mut take: Take, raw: bool) -> Completed {
             Some(text) => Output::Transcript(text),
         },
     }
+}
+
+// A RIFF length is only 32 bits. Use RF64 for long RAW and debug exports.
+fn file_header(bytes: u64) -> Vec<u8> {
+    if bytes <= u64::from(u32::MAX) - 36 {
+        return wav_header(bytes as u32);
+    }
+    let mut h = b"RF64\xff\xff\xff\xffWAVEds64".to_vec();
+    h.extend(28u32.to_le_bytes());
+    h.extend((bytes + 72).to_le_bytes());
+    h.extend(bytes.to_le_bytes());
+    h.extend((bytes / 2).to_le_bytes());
+    h.extend(0u32.to_le_bytes());
+    h.extend(&wav_header(0)[12..40]);
+    h.extend(u32::MAX.to_le_bytes());
+    h
 }
 
 fn wav_header(bytes: u32) -> Vec<u8> {
@@ -275,6 +288,18 @@ impl Bridge {
 
 // A lost response may have reached Hex. Charge it against the retry limit.
 fn direct(pcm: &[u8]) -> Result<Option<String>, ()> {
+    if pcm.len() > HEX_BYTES {
+        let mut parts = Vec::new();
+        for part in segments(pcm) {
+            let Some(text) = direct(part)? else {
+                return Ok(None);
+            };
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        return Ok(Some(parts.join(" ")));
+    }
     static BRIDGE: std::sync::Mutex<Option<Bridge>> = std::sync::Mutex::new(None);
     let mut slot = BRIDGE.lock().map_err(|_| ())?;
     if slot.is_none() {
@@ -290,8 +315,88 @@ fn direct(pcm: &[u8]) -> Result<Option<String>, ()> {
     reply.map(Some).ok_or(())
 }
 
+const SECOND: usize = crate::usb_meter::RATE as usize * 2;
+const HEX_BYTES: usize = 60 * SECOND;
+
+// Keep the helper's bounded frame size. Split between samples in the quietest
+// 80 ms of a ten-second search window; never discard or duplicate PCM.
+fn segments(mut pcm: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        if pcm.is_empty() {
+            return None;
+        }
+        let cut = if pcm.len() <= HEX_BYTES {
+            pcm.len()
+        } else {
+            let window = SECOND * 8 / 100;
+            let quiet = pcm[45 * SECOND..55 * SECOND]
+                .chunks_exact(window)
+                .enumerate()
+                .min_by_key(|(_, chunk)| {
+                    chunk
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|s| u64::from(i16::from_le_bytes(*s).unsigned_abs()))
+                        .sum::<u64>()
+                })
+                .unwrap()
+                .0;
+            45 * SECOND + quiet * window + window / 2
+        };
+        let (part, rest) = pcm.split_at(cut);
+        pcm = rest;
+        Some(part)
+    })
+}
+
 fn dictate(pcm: &[u8], trim: u8, debug: Option<&mut serde_json::Value>) -> Result<String, String> {
-    dictate_with(pcm, trim, debug, direct, usb_transcript)
+    if pcm.len() <= HEX_BYTES {
+        return dictate_with(pcm, trim, debug, direct, usb_transcript);
+    }
+    let mut parts = Vec::new();
+    let mut reports = Vec::new();
+    for part in segments(pcm) {
+        let mut report = serde_json::json!({"samples":part.len()/2});
+        let result = dictate_with(
+            part,
+            trim,
+            debug.is_some().then_some(&mut report),
+            direct,
+            usb_transcript,
+        );
+        reports.push(report);
+        match result {
+            Ok(text) => parts.push(text),
+            Err(e) if e == no_speech(trim) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some(data) = debug {
+        data["segments"] = reports.into();
+    }
+    if parts.is_empty() {
+        Err(no_speech(trim))
+    } else {
+        Ok(parts.join(" "))
+    }
+}
+
+#[test]
+fn long_take_has_contiguous_sample_aligned_hex_frames() {
+    let pcm = vec![7; SECOND * 137];
+    let parts: Vec<_> = segments(&pcm).collect();
+    assert_eq!(parts.len(), 3);
+    assert!(
+        parts
+            .iter()
+            .all(|p| p.len() <= HEX_BYTES && p.len() % 2 == 0)
+    );
+    assert_eq!(parts.concat(), pcm);
+    let header = file_header(1 << 32);
+    assert_eq!(header.len(), 80);
+    assert_eq!(&header[..4], b"RF64");
+    assert_eq!(&header[28..36], &(1u64 << 32).to_le_bytes());
 }
 
 fn dictate_with(

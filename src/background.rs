@@ -1,8 +1,8 @@
 use super::{Key, KeyEvent, Language, Phase, State, audio, controls, focus, indicator};
 #[cfg(test)]
-use crate::tests::Field;
+pub(super) use crate::tests::Field;
 #[cfg(not(test))]
-use focus::Field;
+pub(super) use focus::Field;
 use indicator::{Indicator, Mode};
 use rune::{
     App, DisplayTarget, KeyPolicy, OverlayHandle, OverlayInput, OverlayOptions, OverlaySpec,
@@ -14,6 +14,7 @@ const SHORTCUT: &str = "ctrl+alt+shift+r";
 
 #[derive(Default)]
 pub(super) struct Background {
+    undo: Option<(Field, String)>,
     pub style: indicator::Style,
     indicator: Option<OverlayHandle<Indicator>>,
     clear_at: Option<Instant>,
@@ -32,6 +33,48 @@ pub(super) struct Background {
 }
 
 impl Background {
+    pub fn button(&mut self, action: usize, target: Option<Field>, desktop: &controls::Desktop) {
+        {
+            let result = (|| {
+                let target = target.ok_or(focus::UNSUPPORTED)?;
+                target.check()?;
+                match action {
+                    1 => {
+                        let (before, text) = self.undo.take().ok_or(focus::CHANGED)?;
+                        before.undo(&text)
+                    }
+                    2 | 3 | 7 => {
+                        let text = match action {
+                            2 => desktop.last.as_str(),
+                            3 => "\n",
+                            _ => " ",
+                        };
+                        if text.is_empty() {
+                            return Err("Noch kein Transkript");
+                        }
+                        let field = Field::capture()?;
+                        target.check()?;
+                        field.insert(text)?;
+                        if action == 2 {
+                            self.undo = Some((field, text.to_owned()));
+                        }
+                        Ok(())
+                    }
+                    _ => {
+                        target.key(action)?;
+                        if action == 0 {
+                            self.undo = None;
+                        }
+                        Ok(())
+                    }
+                }
+            })();
+            if result.is_err() && !self.in_progress() {
+                self.show(desktop.language, Mode::Notice("Aktion nicht verfügbar"));
+                self.clear_at = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+    }
     pub fn external(&self) -> bool {
         self.hidden || self.unfocused
     }
@@ -138,7 +181,11 @@ impl Background {
             audio::Output::Transcript(Ok(text)) if !text.trim().is_empty() => {
                 let text = text.trim();
                 desktop.last = text.to_owned();
-                match destination.and_then(|field| field.insert(text)) {
+                match destination.and_then(|field| {
+                    field.insert(text)?;
+                    self.undo = Some((field, text.to_owned()));
+                    Ok(())
+                }) {
                     Ok(()) => {
                         message.clear();
                         self.close_indicator();
@@ -223,6 +270,7 @@ fn power(s: &mut State, event: rune::PowerEvent, _: &mut rune::Tx) {
         _ => return,
     }
     if s.background.suspended() {
+        s.background.undo = None;
         s.background.invalidate();
         s.stop_usb();
     }

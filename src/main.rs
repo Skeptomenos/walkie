@@ -105,6 +105,9 @@ struct State {
     raw: bool,
     attachment: Option<std::path::PathBuf>,
     standby: Option<UsbSession>,
+    transport: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    continuous_slot: Option<usize>,
+    continuous_double: bool,
     usb_blocked: bool,
     previous_draft: Option<String>,
     sessions: Vec<Target>,
@@ -243,7 +246,16 @@ impl State {
             return false;
         }
         let cancel = std::sync::Arc::default();
-        match panel.request(std::sync::Arc::clone(&cancel), self.debug) {
+        self.transport = Default::default();
+        self.continuous_slot = None;
+        self.continuous_double = false;
+        match panel.request(
+            std::sync::Arc::clone(&cancel),
+            self.debug,
+            self.transport.clone(),
+            self.desktop.latch_mask(),
+            self.desktop.led,
+        ) {
             Ok(events) => {
                 self.standby = Some(UsbSession {
                     events,
@@ -272,6 +284,7 @@ impl State {
                     self.background.begin(self.desktop.language);
                 }
                 self.envelope.clear();
+                self.desktop.select_draft = false;
                 self.capture_twin = None;
                 let target = if let Phase::Draft(target, body) = std::mem::take(&mut self.phase) {
                     self.previous_draft = Some(body);
@@ -482,22 +495,12 @@ impl State {
         }
         if let ResultEvent::Usb(done) = event {
             self.finish_usb(done.output);
-            for (show, note) in [
-                (
-                    done.limit_reached,
-                    "60 s erreicht · Griff lösen und erneut drücken",
-                ),
-                (
-                    done.debug_failed,
-                    "Debug-Datei unvollständig · Speicher prüfen",
-                ),
-            ] {
-                if show {
-                    if !self.message.is_empty() {
-                        self.message.push('\n');
-                    }
-                    self.message.push_str(note);
+            if done.debug_failed {
+                if !self.message.is_empty() {
+                    self.message.push('\n');
                 }
+                self.message
+                    .push_str("Debug-Datei unvollständig · Speicher prüfen");
             }
             return;
         }
@@ -813,10 +816,7 @@ fn app() -> AppSpec<State> {
                 .as_mut()
                 .is_some_and(|p| p.poll(s.monitor, s.battery_kind));
             let lab_change = s.lab_audio.poll();
-            let test_change = s.desktop.test_buttons(
-                s.sensors.as_ref().and_then(monitor::Panel::twin),
-                std::time::Instant::now(),
-            );
+            let test_change = s.side_buttons(tx, std::time::Instant::now());
             // Sensor, USB and worker events can share a commit with navigation.
             // Only ordinary data refreshes should bypass the tab transition.
             let navigation = (s.desktop.page, s.desktop.menu);
@@ -940,7 +940,29 @@ fn main() {
                 focus::request_permission();
                 s.refresh_permission();
             }),
-            "quit" => handle.quit(),
+            "quit" => handle.update(|s, tx| {
+                // Give the RAM reader a chance to restore the mic before the
+                // process exits, including a grip racing the tray command.
+                let session = match &s.phase {
+                    Phase::Usb(_, session) => Some(session),
+                    _ => s.standby.as_ref(),
+                };
+                if let Some(session) = session {
+                    session
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    let start = std::time::Instant::now();
+                    while let Some(left) =
+                        std::time::Duration::from_secs(2).checked_sub(start.elapsed())
+                    {
+                        match session.events.recv_timeout(left) {
+                            Ok(monitor::Capture::Finished(_)) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                }
+                tx.quit();
+            }),
             _ => {}
         },
         _ => {}

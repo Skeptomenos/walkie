@@ -256,6 +256,11 @@ pub(super) struct Panel {
     error: Option<&'static str>,
 }
 impl Panel {
+    #[cfg(test)]
+    pub fn simulate_buttons(&mut self, buttons: [bool; 3]) {
+        let s = self.values.sample.get_or_insert_with(Default::default);
+        s.down[..3].copy_from_slice(&buttons);
+    }
     pub fn demo() -> Self {
         let mut p = Self::open(None);
         p.set_lab(true);
