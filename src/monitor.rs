@@ -388,27 +388,31 @@ impl Panel {
     pub fn display(&self) -> El {
         let orange = rgb(0xff7235);
         let dim = rgb(0xc3c6bc);
-        let mut panel = col()
+        let panel = col()
             .key("monitor")
             .grow(1.)
             .w_full()
             .radius(2.)
             .padding(16.)
-            .gap(12.)
             .fill(rgb(0x242522));
+        // Keep the enclosure moving, but never morph the FX row into a
+        // centered status message or a live audio measurement.
         let Some(s) = self.values.sample else {
             return panel
                 .center()
                 .child(
                     label(self.error.unwrap_or("USB …"), 15., 500., dim)
+                        .key("monitor-connection")
                         .w_full()
                         .wrap(),
                 )
-                .child(label("Esc · zurück", 13., 500., dim));
+                .child(label("Esc · zurück", 13., 500., dim).key("monitor-back"));
         };
         if self.in_lab() {
             let Some((peak, rms)) = s.level else {
-                return panel.center().child(label("Pegel …", 15., 500., dim));
+                return panel
+                    .center()
+                    .child(label("Pegel …", 15., 500., dim).key("audio-wait"));
             };
             let db = |v: f32| 20. * (v / 32768.).log10();
             let number = |v: f32| {
@@ -429,7 +433,11 @@ impl Panel {
                     rgb(0x71736d)
                 }));
             }
-            return panel
+            let readings = col()
+                .key("audio-readings")
+                .w_full()
+                .grow(1.)
+                .gap(12.)
                 .child(
                     row()
                         .w_full()
@@ -522,6 +530,7 @@ impl Panel {
                                 }),
                         ),
                 );
+            return panel.child(readings);
         }
         let leds = |name: &str, n: u8, color| {
             let mut r = row()
@@ -537,16 +546,21 @@ impl Panel {
             }
             r
         };
-        panel = panel.child(
-            row()
-                .items_center()
-                .w_full()
-                .child(leds("FX", s.fx, orange))
-                .child(col().grow(1.))
-                .child(leds("SAM", s.sample, Color::WHITE))
-                .child(col().grow(1.))
-                .child(label("USB", 12., 600., dim)),
-        );
+        let mut sensors = col()
+            .key("sensor-readings")
+            .w_full()
+            .grow(1.)
+            .gap(12.)
+            .child(
+                row()
+                    .items_center()
+                    .w_full()
+                    .child(leds("FX", s.fx, orange))
+                    .child(col().grow(1.))
+                    .child(leds("SAM", s.sample, Color::WHITE))
+                    .child(col().grow(1.))
+                    .child(label("USB", 12., 600., dim)),
+            );
         for (name, value, detail) in [
             (
                 "Griff",
@@ -572,7 +586,7 @@ impl Panel {
                         }),
                 )
             }
-            panel = panel.child(
+            sensors = sensors.child(
                 col()
                     .gap(5.)
                     .w_full()
@@ -611,7 +625,7 @@ impl Panel {
             Some(Event::Release(i, ms)) => format!("{}  ↑   {ms} ms", NAMES[i]),
             None => "—".into(),
         };
-        panel
+        let readings = sensors
             .child(axes)
             .child(col().grow(1.))
             .child(col().h(1.).w_full().fill(rgb(0x52544e)))
@@ -631,7 +645,8 @@ impl Panel {
                                 }
                             }),
                     ),
-            )
+            );
+        panel.child(readings)
     }
     pub fn buttons(&self) -> El {
         let mut r = row().w_full().gap(12.);
