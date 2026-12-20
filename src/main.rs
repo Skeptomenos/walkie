@@ -3,6 +3,8 @@ mod audio;
 mod background;
 mod battery;
 mod controls;
+#[cfg_attr(test, allow(dead_code))]
+mod focus;
 mod language;
 mod monitor;
 mod process;
@@ -89,6 +91,7 @@ impl Lab {
 #[derive(Default)]
 struct State {
     tray: std::sync::Weak<rune::Tray>,
+    app_handle: Option<rune::AppHandle<State>>,
     last_navigation: (usize, usize),
     desktop: controls::Desktop,
     battery_kind: battery::Kind,
@@ -197,6 +200,7 @@ impl State {
     }
     fn stop_usb(&mut self) {
         if let Phase::Usb(target, _) = &self.phase {
+            self.background.cancel();
             self.phase = self
                 .previous_draft
                 .take()
@@ -205,6 +209,8 @@ impl State {
     }
     fn sync_grip(&mut self) -> bool {
         if self.desktop.page != 0
+            || self.background.suspended()
+            || (self.background.hidden && self.raw)
             || !matches!(self.phase, Phase::Idle | Phase::Draft(..))
             || self.monitor
             || self.attachment.is_some()
@@ -245,12 +251,17 @@ impl State {
         match session.events.try_recv() {
             Ok(monitor::Capture::Ready) => session.ready = true,
             Ok(monitor::Capture::Started) => {
+                if self.background.hidden {
+                    self.background.begin(self.desktop.language);
+                }
                 self.envelope.clear();
                 self.capture_twin = None;
                 session.active = true;
                 let target = if let Phase::Draft(target, body) = std::mem::take(&mut self.phase) {
                     self.previous_draft = Some(body);
                     target
+                } else if self.background.hidden {
+                    Target::preview()
                 } else {
                     self.sessions
                         .get(self.index)
@@ -290,6 +301,7 @@ impl State {
                     self.capture_twin = Some(twin);
                 }
                 Ok(monitor::Capture::Finished(Ok(take))) => {
+                    self.background.transcribing(self.desktop.language);
                     if self.raw {
                         self.lab_audio.clip = None;
                         self.lab_audio.pending = None;
@@ -353,18 +365,31 @@ impl State {
             self.sensors = Some(monitor::Panel::open(self.wake.clone()));
         }
     }
-    fn disconnect(&mut self) {
+    fn hide_window(&mut self) {
+        if self.background.hidden {
+            return;
+        }
+        self.background.hidden = true;
         self.lab_audio = Lab::default();
+        if self.debug {
+            self.standby = None;
+        }
         self.debug = false;
-        self.standby = None;
         self.usb_blocked = false;
         self.stop_usb();
-        self.monitor = false;
-        self.desktop.page = 0;
-        self.desktop.clear_test();
-        self.desktop.test = false;
-        self.desktop.menu = 0;
-        self.sensors = None;
+        self.navigate(0);
+        self.held.clear();
+        self.release();
+        self.sync_grip();
+    }
+    fn show_window(&mut self) {
+        self.background.hidden = false;
+        self.background.invalidate();
+        if !cfg!(test) {
+            self.background.permitted = focus::trusted();
+        }
+        self.connect();
+        self.sync_grip();
     }
     fn toggle_monitor(&mut self) {
         self.toggle_panel(false);
@@ -424,6 +449,7 @@ impl State {
 
     fn complete(&mut self, event: ResultEvent) {
         if matches!(event, ResultEvent::Interrupted) {
+            self.background.cancel();
             self.message = "Vorgang unterbrochen".into();
             self.phase = match std::mem::take(&mut self.phase) {
                 Phase::Sending(target, body) => {
@@ -466,6 +492,18 @@ impl State {
         let Phase::Transcribing(target) = &self.phase else {
             return;
         };
+        // A hidden take is independent of the visible draft and its frozen
+        // agent destination, even if the window reopened while Hex was busy.
+        if self.background.in_progress() {
+            self.background
+                .finish(output, &mut self.desktop, &mut self.message);
+            self.phase = self
+                .previous_draft
+                .take()
+                .map_or(Phase::Idle, |body| Phase::Draft(target.clone(), body));
+            self.sync_grip();
+            return;
+        }
         self.phase = match output {
             audio::Output::Transcript(result) => {
                 let mut body = self.previous_draft.take().unwrap_or_default();
@@ -696,6 +734,11 @@ fn app() -> AppSpec<State> {
                 s.phase = Phase::Idle;
             }),
             ("settings", |s| s.desktop.page = 4),
+            ("recovery", |s| {
+                s.background.recovery = "Der erste Satz.\nDer zweite Satz.".into();
+                s.message = focus::CHANGED.into();
+                s.phase = Phase::Draft(Target::preview(), "Ein anderer Entwurf.".into());
+            }),
             ("sensors-demo", |s| {
                 s.sensors = Some(monitor::Panel::demo());
                 s.sensors.as_mut().unwrap().set_lab(false);
@@ -728,6 +771,7 @@ fn app() -> AppSpec<State> {
             if !cfg!(test) && !std::env::args().skip(1).any(|a| a.starts_with("--")) {
                 s.desktop.load();
                 s.desktop.language = Language::load();
+                s.background.permitted = focus::trusted();
                 s.connect();
             }
             if !cfg!(test) && std::env::var("WALKIE_MONITOR").as_deref() == Ok("1") {
@@ -738,7 +782,7 @@ fn app() -> AppSpec<State> {
             }
         }),
         poll: Some(|s, _, tx| {
-            background::poll(s);
+            background::poll(s, tx);
             let usb_change = s.poll_usb();
             let sensors = s
                 .sensors
@@ -768,6 +812,7 @@ fn app() -> AppSpec<State> {
                 };
                 s.pending = None;
                 s.complete(event);
+                background::poll(s, tx);
                 if !navigating {
                     tx.instant();
                 }
@@ -804,7 +849,7 @@ fn tray_menu(lang: Language) -> Vec<rune::TrayItem> {
     vec![
         TrayItem::action("open", lang.text("Walkie öffnen")),
         TrayItem::action("reset", lang.text("Standardgröße · 766 × 560")),
-        TrayItem::action("hide", lang.text("Ausblenden")),
+        TrayItem::action("hide", lang.text("Hintergrunddiktat")),
         TrayItem::Separator,
         TrayItem::action("quit", lang.text("Walkie beenden")),
     ]
@@ -838,22 +883,22 @@ fn main() {
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => {
             handle.open();
-            handle.update(|s, _| s.connect())
+            handle.update(|s, _| s.show_window())
         }
         TrayEvent::Menu(id) => match id.as_str() {
             "open" => {
                 handle.open();
-                handle.update(|s, _| s.connect())
+                handle.update(|s, _| s.show_window())
             }
             "reset" => {
                 handle.open();
-                handle.update(|s, _| s.connect());
+                handle.update(|s, _| s.show_window());
                 if let Some(w) = window.lock().unwrap().as_ref() {
                     w.resize_instant(DEFAULT_SIZE);
                 }
             }
             "hide" => {
-                handle.update(|s, _| s.disconnect());
+                handle.update(|s, _| s.hide_window());
                 handle.hide()
             }
             "quit" => handle.quit(),
@@ -865,14 +910,27 @@ fn main() {
         Ok(tray) => {
             let tray = std::sync::Arc::new(tray);
             let weak = std::sync::Arc::downgrade(&tray);
-            app.handle().update(move |s, _| s.tray = weak);
+            let hidden = focus::trusted();
+            let handle = app.handle();
+            app.handle().update(move |s, _| {
+                s.tray = weak;
+                s.app_handle = Some(handle);
+                s.background.hidden = hidden;
+            });
+            let app = if hidden { app.windowless() } else { app };
             app.accessory()
                 .keep_running()
-                .on_close(|s, _| {
-                    s.disconnect();
-                    s.held.clear();
-                    s.release();
-                    background::poll(s);
+                .on_reopen(|s, _, _| {
+                    if let Some(handle) = &s.app_handle {
+                        handle.open();
+                        s.show_window();
+                        return true;
+                    }
+                    false
+                })
+                .on_close(|s, tx| {
+                    s.hide_window();
+                    background::poll(s, tx);
                 })
                 .run()
         }

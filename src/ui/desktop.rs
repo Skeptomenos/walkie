@@ -522,10 +522,8 @@ pub(super) fn header(s: &State, width: f32) -> El {
             .role("button")
             .label(d.language.text("Ausblenden"))
             .cursor(rune::Cursor::Pointer)
-            .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                s.disconnect();
-                tx.close_window()
-            })
+            .help(d.language.text("Hintergrunddiktat"))
+            .on_press(|_: &mut State, tx: &mut rune::Tx| tx.close_window())
             .child(label("−", 19., 500., ink())),
     )
 }
@@ -674,7 +672,8 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
         drawer = drawer.h(36.).center().child(battery_options(s, ink()));
     }
     stage = stage.child(info).child(drawer);
-    let extra = if s.desktop.menu != 0 { MENU_HEIGHT } else { 0. };
+    let recover = !s.background.recovery.is_empty() && !recording;
+    let extra = if s.desktop.menu != 0 { MENU_HEIGHT } else { 0. } + if recover { 64. } else { 0. };
     let mut scale = ((w - 36.) / 329.)
         .min((h - 272. - extra) / 121.)
         .clamp(1., 2.8);
@@ -781,6 +780,38 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
                 .wrap(),
         )
     }
+    if recover {
+        stage = stage.child(
+            row()
+                .key("unsent-dictation")
+                .items_center()
+                .w_full()
+                .gap(6.)
+                .child(label(lang.text("Hintergrundentwurf"), 13., 550., ink()))
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .h(48.)
+                        .scroll(ScrollSpec { stick_bottom: true })
+                        .child(
+                            label(&s.background.recovery, 14., 400., ink())
+                                .w_full()
+                                .wrap(),
+                        ),
+                )
+                .child(button(lang.text("Kopieren"), true, |_| {}).w(84.).on_press(
+                    |s: &mut State, tx: &mut rune::Tx| tx.copy(s.background.recovery.clone()),
+                ))
+                .child(
+                    button(lang.text("Verwerfen"), false, |s| {
+                        s.background.recovery.clear();
+                        s.message.clear();
+                    })
+                    .w(88.),
+                ),
+        );
+    }
     col().w_full().grow(1.).child(stage).child(strip)
 }
 pub(super) fn settings(s: &State) -> El {
@@ -812,6 +843,40 @@ pub(super) fn settings(s: &State) -> El {
         .child(label(lang.text("Einstellungen"), 22., 500., ink()))
         .child(line())
         .child(languages)
+        .child(line())
+        .child(
+            row()
+                .items_center()
+                .w_full()
+                .child(
+                    col()
+                        .gap(3.)
+                        .child(label(lang.text("Hintergrunddiktat"), 15., 550., ink()))
+                        .child(label(
+                            lang.text(if s.background.permitted {
+                                "Mit − ausblenden · Griff loslassen zum Einfügen"
+                            } else {
+                                "Bedienungshilfen für Walkie erlauben"
+                            }),
+                            12.,
+                            400.,
+                            rgb(0x535550),
+                        )),
+                )
+                .child(space())
+                .child(if s.background.permitted {
+                    label(lang.text("Bereit"), 14., 550., ink())
+                } else {
+                    button(lang.text("Erlauben …"), true, |s| {
+                        if !cfg!(test) {
+                            focus::request_permission();
+                            s.background.permitted = focus::trusted();
+                        }
+                    })
+                    .key("allow-insertion")
+                    .w(112.)
+                }),
+        )
         .child(line());
     for (i, (name, detail, on)) in [
         (

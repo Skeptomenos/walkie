@@ -1,36 +1,147 @@
-use super::{Key, KeyEvent, Language, Phase, State, label, rgb};
+use super::{Key, KeyEvent, Language, Phase, State, audio, controls, focus, label, rgb};
+#[cfg(test)]
+use crate::tests::Field;
+#[cfg(not(test))]
+use focus::Field;
 use rune::{
     App, Cx, DisplayTarget, El, KeyPolicy, OverlayHandle, OverlayInput, OverlayOptions,
     OverlaySpec, ScreenEdge, ShortcutPhase, row,
 };
+use std::time::{Duration, Instant};
 
 const SHORTCUT: &str = "ctrl+alt+shift+r";
 
 #[derive(Default)]
 pub(super) struct Background {
-    indicator: Option<OverlayHandle<Language>>,
+    indicator: Option<OverlayHandle<(Language, &'static str)>>,
+    clear_at: Option<Instant>,
     pub(super) active: bool,
+    pub(super) hidden: bool,
+    pub(super) recovery: String,
+    pub(super) permitted: bool,
+    sleeping: bool,
+    locked: bool,
+    inactive: bool,
+    next_check: Option<Instant>,
+    // None means the take belongs to the window. An error is a hidden
+    // take with no safe destination and must never fall through to Send.
+    destination: Option<Result<Field, &'static str>>,
 }
 
-fn indicator(lang: &Language, _: &mut Cx<Language>) -> El {
+impl Background {
+    pub fn suspended(&self) -> bool {
+        self.sleeping || self.locked || self.inactive
+    }
+
+    fn show(&mut self, lang: Language, message: &'static str) {
+        self.clear_at = None;
+        if let Some(hud) = &self.indicator {
+            hud.update(move |value, _| *value = (lang, message));
+            hud.show();
+        }
+    }
+
+    pub fn begin(&mut self, lang: Language) {
+        self.destination = Some(Field::capture());
+        self.next_check = None;
+        self.show(lang, "Walkie · Aufnahme");
+    }
+
+    pub fn in_progress(&self) -> bool {
+        self.destination.is_some()
+    }
+
+    pub fn invalidate(&mut self) {
+        if let Some(dest @ Ok(_)) = &mut self.destination {
+            *dest = Err(focus::CHANGED);
+        }
+    }
+
+    fn check_focus(&mut self) {
+        if let Some(Ok(field)) = &self.destination
+            && let Err(reason) = field.check()
+        {
+            self.destination = Some(Err(reason));
+        }
+    }
+
+    pub fn transcribing(&mut self, lang: Language) {
+        if self.in_progress() {
+            self.check_focus();
+            self.show(lang, "Walkie · Hex …");
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if self.destination.take().is_some()
+            && let Some(hud) = &self.indicator
+        {
+            hud.hide();
+        }
+    }
+
+    pub fn finish(
+        &mut self,
+        output: audio::Output,
+        desktop: &mut controls::Desktop,
+        message: &mut String,
+    ) {
+        let Some(destination) = self.destination.take() else {
+            return;
+        };
+        let status = match output {
+            audio::Output::Transcript(Ok(text)) if !text.trim().is_empty() => {
+                let text = text.trim();
+                desktop.last = text.to_owned();
+                match destination.and_then(|field| field.insert(text)) {
+                    Ok(()) => {
+                        message.clear();
+                        if let Some(hud) = &self.indicator {
+                            hud.hide();
+                        }
+                        return;
+                    }
+                    Err(reason) => {
+                        if !self.recovery.is_empty() {
+                            self.recovery.push('\n');
+                        }
+                        self.recovery.push_str(text);
+                        *message = reason.into();
+                        "Entwurf · Walkie öffnen"
+                    }
+                }
+            }
+            audio::Output::Transcript(Err(error)) => {
+                *message = error;
+                "Fehler · Walkie öffnen"
+            }
+            _ => {
+                *message = "Keine Sprache erkannt".into();
+                "Keine Sprache erkannt"
+            }
+        };
+        self.show(desktop.language, status);
+        self.clear_at = Some(Instant::now() + Duration::from_secs(3));
+    }
+}
+
+fn indicator(
+    &(lang, message): &(Language, &'static str),
+    _: &mut Cx<(Language, &'static str)>,
+) -> El {
     row()
-        .size(180., 40.)
+        .size(232., 40.)
         .radius(20.)
         .fill(rgb(0x231f1e))
         .center()
         .gap(9.)
         .child(row().size(10., 10.).radius(5.).fill(rgb(0xff5634)))
-        .child(label(
-            lang.text("Walkie · Aufnahme"),
-            14.,
-            600.,
-            rgb(0xfff8ef),
-        ))
+        .child(label(lang.text(message), 14., 600., rgb(0xfff8ef)))
 }
 
 pub(super) fn install(mut app: App<State>) -> App<State> {
     let hud = app.overlay(
-        OverlaySpec::new("Walkie", (180., 40.), indicator)
+        OverlaySpec::new("Walkie", (232., 40.), indicator)
             .edge(ScreenEdge::Bottom)
             .margin(36.)
             .options(OverlayOptions {
@@ -39,20 +150,50 @@ pub(super) fn install(mut app: App<State>) -> App<State> {
                 input: OverlayInput::None,
                 ..Default::default()
             }),
-        Language::default(),
+        (Language::default(), "Walkie · Aufnahme"),
     );
     app.handle()
         .update(move |s, _| s.background.indicator = Some(hud));
-    app.global_shortcut_hold(SHORTCUT, |s, event, tx| {
-        shortcut(s, event.phase);
-        tx.instant();
-    })
+    app.on_power(power)
+        .on_focus(|s, focused, _| {
+            if focused && !cfg!(test) {
+                s.background.permitted = focus::trusted();
+            }
+        })
+        .global_shortcut_hold(SHORTCUT, |s, event, tx| {
+            shortcut(s, event.phase);
+            tx.instant();
+        })
+}
+
+fn power(s: &mut State, event: rune::PowerEvent, _: &mut rune::Tx) {
+    use rune::PowerEvent::*;
+    match event {
+        WillSleep => s.background.sleeping = true,
+        DidWake { user: true } => s.background.sleeping = false,
+        ScreenLocked => s.background.locked = true,
+        ScreenUnlocked => {
+            s.background.locked = false;
+            s.background.sleeping = false;
+        }
+        SessionInactive => s.background.inactive = true,
+        SessionActive => s.background.inactive = false,
+        _ => return,
+    }
+    if s.background.suspended() {
+        s.background.invalidate();
+        s.stop_usb();
+    }
+    s.sync_grip();
 }
 
 fn shortcut(s: &mut State, phase: ShortcutPhase) {
     match phase {
         ShortcutPhase::Pressed
-            if !s.monitor && !s.background.active && matches!(s.phase, Phase::Idle) =>
+            if !s.monitor
+                && !s.background.suspended()
+                && !s.background.active
+                && matches!(s.phase, Phase::Idle) =>
         {
             let space = Key::Text(" ".into());
             if s.held.contains(&space) {
@@ -66,23 +207,19 @@ fn shortcut(s: &mut State, phase: ShortcutPhase) {
             s.held.retain(|key| key != &space);
             if matches!(s.phase, Phase::Recording(..)) {
                 s.background.active = true;
-                if let Some(hud) = &s.background.indicator {
-                    let lang = s.desktop.language;
-                    hud.update(move |language, _| *language = lang);
-                    hud.show();
-                }
+                s.background.show(s.desktop.language, "Walkie · Aufnahme");
             }
         }
         ShortcutPhase::Released if s.background.active => {
             s.release();
-            poll(s);
+            stop_shortcut(s);
         }
         _ => {}
     }
 }
 
 // Also clear the indicator when another stop path ends the recording.
-pub(super) fn poll(s: &mut State) {
+fn stop_shortcut(s: &mut State) {
     if s.background.active && !matches!(s.phase, Phase::Recording(..)) {
         s.background.active = false;
         if let Some(hud) = &s.background.indicator {
@@ -91,10 +228,50 @@ pub(super) fn poll(s: &mut State) {
     }
 }
 
+pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
+    stop_shortcut(s);
+    // Keep an observed focus change latched even if the user switches back.
+    // USB wakes stop while Hex works, so also schedule a hidden-window wake.
+    let bg = &mut s.background;
+    if matches!(bg.destination, Some(Ok(_))) {
+        let now = Instant::now();
+        if bg.next_check.is_none_or(|at| now >= at) {
+            bg.check_focus();
+            let interval = Duration::from_millis(100);
+            bg.next_check = Some(Instant::now() + interval);
+            tx.wake_after(interval);
+        }
+    }
+    if let Some(end) = s.background.clear_at {
+        if let Some(delay) = end.checked_duration_since(Instant::now()) {
+            tx.wake_after(delay);
+        } else {
+            s.background.clear_at = None;
+            if let Some(hud) = &s.background.indicator {
+                hud.hide();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ShortcutPhase::{Pressed, Released};
+
+    #[test]
+    fn locked_screen_blocks_recording_until_the_session_is_active() {
+        let mut s = State::default();
+        let mut tx = rune::Tx::default();
+        use rune::PowerEvent::*;
+        power(&mut s, ScreenLocked, &mut tx);
+        power(&mut s, SessionInactive, &mut tx);
+        power(&mut s, ScreenUnlocked, &mut tx);
+        shortcut(&mut s, Pressed);
+        assert!(s.background.suspended() && matches!(s.phase, Phase::Idle));
+        power(&mut s, SessionActive, &mut tx);
+        assert!(!s.background.suspended());
+    }
 
     #[test]
     fn hold_stops_at_draft_and_cannot_replace_it() {

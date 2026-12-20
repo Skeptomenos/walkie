@@ -1,4 +1,188 @@
 use super::*;
+
+// Each test worker owns its simulated text field. No Accessibility, clipboard,
+// microphone or external application is touched by these tests.
+thread_local! {
+    static FIELD: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static INSERTIONS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+pub(super) struct Field(u32);
+impl Field {
+    pub fn capture() -> Result<Self, &'static str> {
+        FIELD.get().map(Self).ok_or(focus::PERMISSION)
+    }
+    pub fn check(&self) -> Result<(), &'static str> {
+        if FIELD.get() == Some(self.0) {
+            Ok(())
+        } else {
+            Err(focus::CHANGED)
+        }
+    }
+    pub fn insert(self, text: &str) -> Result<(), &'static str> {
+        self.check()?;
+        INSERTIONS.with_borrow_mut(|log| log.push(text.to_string()));
+        Ok(())
+    }
+}
+
+fn hidden_take(s: &mut State) -> mpsc::Sender<monitor::Capture> {
+    let (tx, events) = mpsc::channel();
+    s.standby = Some(UsbSession {
+        events,
+        cancel: Default::default(),
+        ready: true,
+        active: false,
+    });
+    s.hide_window();
+    tx.send(monitor::Capture::Started).unwrap();
+    assert!(s.sync_grip());
+    assert!(s.background.in_progress());
+    tx
+}
+fn release_grip(s: &mut State, tx: mpsc::Sender<monitor::Capture>) {
+    tx.send(monitor::Capture::Finished(Ok(audio::Take {
+        pcm: vec![1, 2],
+        ..Default::default()
+    })))
+    .unwrap();
+    assert!(s.poll_usb());
+    assert!(matches!(s.phase, Phase::Transcribing(_)));
+}
+
+#[test]
+fn hidden_grip_inserts_each_take_once_without_submitting_or_touching_agent_draft() {
+    FIELD.set(Some(7));
+    let mut s = State {
+        sessions: list().unwrap(),
+        ..Default::default()
+    };
+    for i in 0..2 {
+        if i == 1 {
+            s.phase = Phase::Draft(s.sessions[1].clone(), "Earlier".into());
+        }
+        let tx = hidden_take(&mut s);
+        release_grip(&mut s, tx);
+        finish(&mut s);
+        assert_eq!(s.desktop.last, "USB Test");
+        assert!(s.background.recovery.is_empty() && !s.background.in_progress());
+        assert!(s.pending.is_none());
+        if i == 0 {
+            assert!(matches!(s.phase, Phase::Idle));
+        }
+    }
+    assert!(
+        matches!(s.phase, Phase::Draft(ref t, ref body) if t.title == "Second" && body == "Earlier")
+    );
+    assert_eq!(INSERTIONS.take(), ["USB Test", "USB Test"]);
+}
+
+#[test]
+fn hidden_take_fails_closed_at_start_release_and_completion_or_on_reopen() {
+    let mut s = State {
+        sessions: list().unwrap(),
+        ..Default::default()
+    };
+    for case in 0..4 {
+        FIELD.set((case != 0).then_some(1));
+        let tx = hidden_take(&mut s);
+        FIELD.set(Some(if case == 1 { 2 } else { 1 }));
+        release_grip(&mut s, tx);
+        FIELD.set(Some(if case == 2 { 2 } else { 1 }));
+        if case == 3 {
+            s.show_window();
+        }
+        finish(&mut s);
+        assert!(matches!(s.phase, Phase::Idle));
+        assert!(!s.message.is_empty());
+        assert!(INSERTIONS.take().is_empty());
+    }
+    assert_eq!(
+        s.background.recovery,
+        "USB Test\nUSB Test\nUSB Test\nUSB Test"
+    );
+}
+
+#[test]
+fn temporary_focus_change_stays_invalid_after_switching_back() {
+    FIELD.set(Some(7));
+    let mut s = State::default();
+    let tx = hidden_take(&mut s);
+    FIELD.set(Some(8));
+    background::poll(&mut s, &mut rune::Tx::default());
+    FIELD.set(Some(7));
+    release_grip(&mut s, tx);
+    finish(&mut s);
+    assert_eq!(s.message, focus::CHANGED);
+    assert_eq!(s.background.recovery, "USB Test");
+    assert!(INSERTIONS.take().is_empty());
+}
+
+#[test]
+fn hidden_hex_error_preserves_both_drafts_and_last_transcript() {
+    FIELD.set(Some(1));
+    let mut s = State::default();
+    s.background.recovery = "Unsent".into();
+    s.desktop.last = "Previous".into();
+    for result in [Ok(" ".into()), Err("Hex".into())] {
+        s.phase = Phase::Draft(Target::preview(), "Earlier".into());
+        let tx = hidden_take(&mut s);
+        release_grip(&mut s, tx);
+        s.pending = None;
+        s.complete(usb_result(result));
+        assert!(matches!(s.phase, Phase::Draft(_,ref body) if body == "Earlier"));
+        assert_eq!(s.background.recovery, "Unsent");
+        assert_eq!(s.desktop.last, "Previous");
+        assert!(!s.background.in_progress() && INSERTIONS.take().is_empty());
+    }
+}
+
+#[test]
+fn hidden_raw_does_not_arm_and_hiding_diagnostics_keeps_the_panel() {
+    let mut s = State::default();
+    s.navigate(2);
+    assert!(s.lab());
+    s.hide_window();
+    assert!(s.sensors.is_some() && !s.monitor && s.desktop.page == 0);
+    s.raw = true;
+    let (_tx, events) = mpsc::channel();
+    s.standby = Some(UsbSession {
+        events,
+        cancel: Default::default(),
+        ready: true,
+        active: false,
+    });
+    assert!(s.sync_grip());
+    assert!(s.standby.is_none());
+}
+
+#[test]
+fn hiding_during_visible_transcription_does_not_redirect_it() {
+    FIELD.set(Some(1));
+    let mut s = State {
+        phase: Phase::Transcribing(Target::preview()),
+        ..Default::default()
+    };
+    s.hide_window();
+    s.complete(usb_result(Ok("Only a draft".into())));
+    assert!(matches!(s.phase, Phase::Draft(_,ref body) if body == "Only a draft"));
+    assert!(INSERTIONS.take().is_empty());
+}
+
+#[test]
+fn hidden_unplug_and_worker_failure_release_the_destination() {
+    FIELD.set(Some(1));
+    let mut s = State::default();
+    let tx = hidden_take(&mut s);
+    drop(tx);
+    assert!(s.poll_usb());
+    assert!(!s.background.in_progress());
+    let tx = hidden_take(&mut s);
+    release_grip(&mut s, tx);
+    s.pending = None;
+    s.complete(ResultEvent::Interrupted);
+    assert!(matches!(s.phase, Phase::Idle));
+    assert!(!s.background.in_progress() && INSERTIONS.take().is_empty());
+}
 pub(super) fn usb_result(result: Result<String, String>) -> ResultEvent {
     ResultEvent::Usb(audio::Completed {
         output: audio::Output::Transcript(result),
@@ -62,7 +246,7 @@ fn ram_is_opt_in_replaces_one_take_and_clears_on_hide() {
     assert!(!s.lab_audio.enabled && s.lab_audio.clip.is_none());
     s.lab_action("p");
     s.lab_audio.remember(&take);
-    s.disconnect();
+    s.hide_window();
     assert!(!s.lab_audio.enabled && s.lab_audio.clip.is_none());
     assert!(matches!(s.phase,Phase::Draft(_,ref text) if text=="Original"));
 }
@@ -362,7 +546,7 @@ fn modes_are_opt_in_and_raw_cannot_mix_with_text() {
     s.toggle_mode(true);
     assert!(s.raw && s.attachment.is_some());
     assert!(!s.sync_grip());
-    s.disconnect();
+    s.hide_window();
     assert!(!s.debug);
 }
 #[test]
@@ -429,7 +613,7 @@ fn usb_grip_freezes_target_and_stops_at_draft() {
     assert!(matches!(&s.phase,Phase::Draft(t,b) if t.title=="First" && b=="USB Test"));
 }
 #[test]
-fn hiding_window_cancels_usb_capture() {
+fn hiding_during_a_visible_take_cancels_it_without_changing_its_destination() {
     let (tx, events) = mpsc::channel();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut s = State {
@@ -444,7 +628,7 @@ fn hiding_window_cancels_usb_capture() {
         ),
         ..Default::default()
     };
-    s.disconnect();
+    s.hide_window();
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     assert!(
         tx.send(monitor::Capture::Finished(Ok(audio::Take::default())))

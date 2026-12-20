@@ -18,6 +18,17 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
 
 **Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.0), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
+### Background dictation (development build)
+
+1. Connect the EP-2350 by USB-C and start Hex. Choose **Text** in Walkie.
+2. In **Settings → Background dictation**, click **Allow …** and enable Walkie under **System Settings → Privacy & Security → Accessibility**. This gives Walkie permission to insert text in other apps.
+3. Click **−** to hide Walkie. With permission granted, subsequent launches start in the menu bar. Click the microphone there to reopen the window.
+4. Click in an empty TextEdit document. Squeeze the grip, speak, then release. Keep the cursor in place until the recording and Hex indicator disappears. Walkie inserts just this take. It never presses Return or sends the text to a session.
+
+Walkie checks the app, window, text field and cursor at grip-down, periodically during dictation, at release and before insertion. It uses macOS Accessibility to write directly to the original field. It does not read the field contents or change the clipboard. Password controls, selections and editors that lack writable selected text are unsupported. A very brief focus change between checks can go undetected.
+
+If Walkie detects a change, lacks permission or cannot confirm insertion, open **Microphone → Background draft**. Check the field before copying: an unconfirmed write may have succeeded. **Copy** copies all recovered takes; **Discard** clears them. They stay in memory until discarded or the app quits, separate from the session draft. Hiding cancels an active window recording and disables Debug and the lab buffer. RAW recording requires the window.
+
 ### Development UI
 
 Go to **Einstellungen → Sprache** to switch between **Deutsch** (default) and **English**. Walkie remembers the interface language on this Mac. The setting leaves the Hex transcription language unchanged.
@@ -44,7 +55,7 @@ In the development build, hold the microphone icon beside the orange lever to di
 3. Wait for the session search to finish. With Walkie focused, hold **Space**, say “Add a test for an empty search result,” then release. Your words replace the microphone illustration.
 4. Press **Esc** to discard your first take. Releasing the key never sends a message.
 
-The **×** hides the window. Click the microphone in the menu bar to bring it back. Right-click for window controls and **Walkie beenden** (quit).
+The **−** hides the window. Click the microphone in the menu bar to bring it back. Right-click for window controls and **Walkie beenden** (quit).
 
 ## Address a session
 
@@ -66,7 +77,7 @@ Away from the window, try holding **Control + Option + Shift + R**. A small reco
 
 Connect one EP-2350 running firmware 1.1.2 with a USB-C data cable. Close any other serial monitor. The microphone illustration mirrors grip travel, side buttons and both LED banks. Walkie reconnects automatically. Click the pulse icon or press **M** for details. Press **M** or **Esc** to return.
 
-Walkie sends sensor queries to the device’s MicroPython console while the window is open (only in the panel in v0.1.1). Hide the window to release the port. It installs no files. The dots show FX and sample slot selections. The meters show grip position and shake intensity, with the highest shake reading since opening. X, Y and Z are raw accelerometer readings. The bottom row mirrors button presses. The last release shows the approximate hold time in milliseconds. Very short taps may fall between samples.
+The development build keeps the device’s MicroPython console open for sensor queries while hidden. Quit Walkie to release the port. It installs no files. The dots show FX and sample slot selections. The meters show grip position and shake intensity, with the highest shake reading since opening. X, Y and Z are raw accelerometer readings. The bottom row mirrors button presses. The last release shows the approximate hold time in milliseconds. Very short taps may fall between samples.
 
 Recording and sending are disabled in this view. The hardware’s own effects and sample playback remain active.
 
@@ -74,7 +85,7 @@ Recording and sending are disabled in this view. The hardware’s own effects an
 
 In the development build, the orange bars below the microphone show the last 1.8 seconds of USB peak levels while recording. The number shows the highest peak over roughly 200 ms. White bars and **CLIP** indicate overload. The same strip stays visible while you append to a draft.
 
-With the main window open, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully before 60 seconds. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. The sensor and audio panels and hidden window disable grip dictation. Space still uses Hex's regular input.
+With the Microphone view open, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully before 60 seconds. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. Other tabs pause grip dictation. Space still uses Hex's regular input.
 
 The first USB attempt streams a WAV in memory to the running Hex desktop API with segment timestamps, Cohere Transcribe 2 and German. Enable **Timestamps in API transcripts** in Hex Labs. This requires `/opt/homebrew/bin/node` (20.3+), the installed model and the Hex SDK. For local debug builds run `npm ci --prefix macos/hex --ignore-scripts`; packaging installs the pinned SDK into the app using npm. The helper starts on demand and is reused. If unavailable, Walkie uses the Hex CLI and its selected model. Gain retries also use the CLI. Each CLI attempt removes its private temporary WAV when Hex returns.
 
