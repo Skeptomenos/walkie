@@ -33,6 +33,7 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
     let part =
         |x, y, w, h, radius, color| col().absolute(x, y).size(w, h).radius(radius).fill(color);
     let control = s.desktop.page == 1;
+    let lang = s.desktop.language;
     let shell = rgb(0xece8e4);
     let metal = rgb(0x89898b);
     let grip =
@@ -44,8 +45,8 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
             grip
         } else {
             grip.role("button")
-                .label("Griff")
-                .help("Halten · Hex-Standardmikrofon")
+                .label(lang.text("Griff"))
+                .help(lang.text("Halten · Hex-Standardmikrofon"))
                 .cursor(rune::Cursor::Pointer)
                 .on_press(|_: &mut State| {})
                 .on_pressing_change(hold_mic)
@@ -140,8 +141,8 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
         }
         el.key(["grille", "lid"][i])
             .role("button")
-            .label(name)
-            .help(name)
+            .label(lang.text(name))
+            .help(lang.text(name))
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State| s.covers_off[i] = !s.covers_off[i])
     };
@@ -259,15 +260,29 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
     mic = col()
         .size(102., 121.)
         .child(mic.child(front).matched("fx-mic").matched_motion(flight));
+    let caption_color = rgb(0x51534f);
+    let caption_size = 7.25;
     for (i, key) in s.desktop.keys().into_iter().enumerate() {
+        let name = lang.text(controls::ACTIONS[key]);
         let y = [19.5, 47.5, 94.5][i];
         let button = if control {
-            row()
+            let active = s.desktop.drop_target == Some(i);
+            let mut slot = row()
                 .absolute(94., y - 10.)
                 .size(119., 20.)
                 .items_center()
-                .gap(4.)
-                .child(col().w(5.))
+                .gap(4.);
+            if s.desktop.dragging.is_some() || s.desktop.selected.is_some() {
+                slot = slot.child(
+                    col()
+                        .key("target-highlight")
+                        .absolute(8., 0.)
+                        .size(110., 20.)
+                        .radius(2.)
+                        .fill(if active { orange } else { rgb(0xffe0cf) }),
+                );
+            }
+            slot.child(col().w(5.))
                 .child(
                     col()
                         .size(17., 17.)
@@ -275,7 +290,12 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
                         .fill(rgb([0xff6020, 0xffffff, 0x939597][i]))
                         .child(rune::icon(action_icon(key), 12.).color(ink())),
                 )
-                .child(label(controls::ACTIONS[key], 9., 500., ink()))
+                .child(label(
+                    name,
+                    caption_size,
+                    450.,
+                    if active { ink() } else { caption_color },
+                ))
         } else {
             row()
                 .absolute(94., y - 9.)
@@ -288,8 +308,8 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
             caption(button)
                 .key(format!("binding-{i}"))
                 .role("button")
-                .label(controls::ACTIONS[key])
-                .help(controls::ACTIONS[key])
+                .label(name)
+                .help(name)
                 .cursor(rune::Cursor::Pointer)
                 .on_pressing_change(move |s: &mut State, down, tx| {
                     let key = ["a", "s", "d"][i];
@@ -300,12 +320,34 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
                     }
                     tx.instant();
                 })
+                .on_payload_hover(move |s: &mut State, hover, tx| {
+                    if hover.over() {
+                        s.desktop.drop_target = Some(i)
+                    } else if s.desktop.drop_target == Some(i) {
+                        s.desktop.drop_target = None
+                    }
+                    tx.instant();
+                })
                 .on_payload_drop_as(move |s: &mut State, a: &usize, _, _| s.assign(i, *a))
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| s.action(i, tx)),
         );
     }
     if control {
-        return mic;
+        return mic.child(
+            caption(col())
+                .key("fixed-grip")
+                .absolute(-46., 15.)
+                .size(40., 22.)
+                .center()
+                .gap(1.)
+                .child(rune::icon(MICROPHONE, 10.).color(ink()))
+                .child(label(
+                    lang.text("Aufnahme"),
+                    caption_size,
+                    450.,
+                    caption_color,
+                )),
+        );
     }
     mic.child(
         caption(col())
@@ -314,8 +356,8 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
             .center()
             .key("dictate")
             .role("button")
-            .label("Hex-Diktat")
-            .help("Halten · Hex-Standardmikrofon. Für USB den echten Griff drücken.")
+            .label(lang.text("Hex-Diktat"))
+            .help(lang.text("Halten · Hex-Standardmikrofon. Für USB den echten Griff drücken."))
             .cursor(rune::Cursor::Pointer)
             .on_press(|_: &mut State| {})
             .on_pressing_change(hold_mic)
@@ -347,7 +389,14 @@ fn battery_control(s: &State, muted: Color) -> El {
     };
     let voltage = mv.map_or_else(
         || "—".to_string(),
-        |v| format!("{:.2} V", v as f32 / 1000.).replace('.', ","),
+        |v| {
+            let value = format!("{:.2} V", v as f32 / 1000.);
+            if s.desktop.language == Language::German {
+                value.replace('.', ",")
+            } else {
+                value
+            }
+        },
     );
     let mut body = row()
         .size(24., 13.)
@@ -379,11 +428,14 @@ fn battery_control(s: &State, muted: Color) -> El {
         .items_center()
         .h(20.)
         .role("button")
-        .label("Batterietyp")
+        .label(s.desktop.language.text("Batterietyp"))
         .help(format!(
-            "2 × AAA · {} · {} · Schätzung ohne Last · Klicken zum Ändern",
-            s.battery_kind.name(),
-            voltage
+            "2 × AAA · {} · {} · {}",
+            s.desktop.language.text(s.battery_kind.name()),
+            voltage,
+            s.desktop
+                .language
+                .text("Schätzung ohne Last · Klicken zum Ändern")
         ))
         .cursor(rune::Cursor::Pointer)
         .on_press(|s: &mut State| s.battery_menu = !s.battery_menu)
@@ -414,7 +466,7 @@ fn battery_options(s: &State, muted: Color) -> El {
                     rgb(0x454642)
                 })
                 .role("button")
-                .label(kind.name())
+                .label(s.desktop.language.text(kind.name()))
                 .cursor(rune::Cursor::Pointer)
                 .on_press(move |s: &mut State| {
                     if kind.save().is_err() {
@@ -429,7 +481,7 @@ fn battery_options(s: &State, muted: Color) -> El {
                     s.battery_menu = false;
                 })
                 .child(label(
-                    kind.name(),
+                    s.desktop.language.text(kind.name()),
                     12.,
                     600.,
                     if s.battery_kind == kind {
@@ -509,7 +561,11 @@ fn waveform(s: &State, orange: Color) -> El {
         .h(24.)
         .items_center()
         .gap(10.)
-        .label("USB-Pegel · Griff loslassen · Esc bricht ab")
+        .label(
+            s.desktop
+                .language
+                .text("USB-Pegel · Griff loslassen · Esc bricht ab"),
+        )
         .child(bars)
         .child(
             label(
@@ -612,8 +668,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .grow(1.)
                     .padding(14.)
                     .gap(12.)
-                    .child(p.display())
-                    .child(page_transition(p.buttons(), "sensor-buttons"))
+                    .child(p.display(s.desktop.language))
+                    .child(page_transition(
+                        p.buttons(s.desktop.language),
+                        "sensor-buttons",
+                    ))
             }),
             "monitor-page",
         ),

@@ -1,4 +1,4 @@
-use super::{Key, KeyEvent, Phase, State, label, rgb};
+use super::{Key, KeyEvent, Language, Phase, State, label, rgb};
 use rune::{
     App, Cx, DisplayTarget, El, KeyPolicy, OverlayHandle, OverlayInput, OverlayOptions,
     OverlaySpec, ScreenEdge, ShortcutPhase, row,
@@ -8,11 +8,11 @@ const SHORTCUT: &str = "ctrl+alt+shift+r";
 
 #[derive(Default)]
 pub(super) struct Background {
-    indicator: Option<OverlayHandle<()>>,
+    indicator: Option<OverlayHandle<Language>>,
     pub(super) active: bool,
 }
 
-fn indicator(_: &(), _: &mut Cx<()>) -> El {
+fn indicator(lang: &Language, _: &mut Cx<Language>) -> El {
     row()
         .size(180., 40.)
         .radius(20.)
@@ -20,12 +20,17 @@ fn indicator(_: &(), _: &mut Cx<()>) -> El {
         .center()
         .gap(9.)
         .child(row().size(10., 10.).radius(5.).fill(rgb(0xff5634)))
-        .child(label("Walkie · Aufnahme", 14., 600., rgb(0xfff8ef)))
+        .child(label(
+            lang.text("Walkie · Aufnahme"),
+            14.,
+            600.,
+            rgb(0xfff8ef),
+        ))
 }
 
 pub(super) fn install(mut app: App<State>) -> App<State> {
     let hud = app.overlay(
-        OverlaySpec::new("Walkie · Aufnahme", (180., 40.), indicator)
+        OverlaySpec::new("Walkie", (180., 40.), indicator)
             .edge(ScreenEdge::Bottom)
             .margin(36.)
             .options(OverlayOptions {
@@ -34,7 +39,7 @@ pub(super) fn install(mut app: App<State>) -> App<State> {
                 input: OverlayInput::None,
                 ..Default::default()
             }),
-        (),
+        Language::default(),
     );
     app.handle()
         .update(move |s, _| s.background.indicator = Some(hud));
@@ -62,6 +67,8 @@ fn shortcut(s: &mut State, phase: ShortcutPhase) {
             if matches!(s.phase, Phase::Recording(..)) {
                 s.background.active = true;
                 if let Some(hud) = &s.background.indicator {
+                    let lang = s.desktop.language;
+                    hud.update(move |language, _| *language = lang);
                     hud.show();
                 }
             }

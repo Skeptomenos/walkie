@@ -43,21 +43,21 @@ fn ram_is_opt_in_replaces_one_take_and_clears_on_hide() {
             .clip
             .as_ref()
             .unwrap()
-            .describe()
+            .describe(Language::German)
             .contains("55 %")
     );
     take.trim = 60;
-    s.lab_audio.report = "old".into();
+    s.lab_audio.report = Some(Report::Message("old"));
     s.lab_audio.remember(&take);
     assert!(
         s.lab_audio
             .clip
             .as_ref()
             .unwrap()
-            .describe()
+            .describe(Language::German)
             .contains("60 %")
     );
-    assert!(s.lab_audio.report.is_empty());
+    assert!(s.lab_audio.report.is_none());
     s.lab_action("p");
     assert!(!s.lab_audio.enabled && s.lab_audio.clip.is_none());
     s.lab_action("p");
@@ -77,7 +77,7 @@ fn closing_lab_drops_late_reports_without_replacing_draft() {
     let (tx, rx) = mpsc::channel();
     s.lab_audio.pending = Some(rx);
     s.lab_action("p");
-    assert!(tx.send("late".into()).is_err());
+    assert!(tx.send(Report::Message("late")).is_err());
     assert!(!s.lab_audio.poll());
     s.toggle_panel(true);
     assert!(matches!(s.phase,Phase::Draft(_,ref text) if text=="Original"));
@@ -669,6 +669,95 @@ fn mic_icon_starts_and_releases_hex() {
 }
 
 #[test]
+fn language_switch_preserves_the_draft_profile_and_lab_text() {
+    let mut s = State {
+        phase: Phase::Draft(Target::preview(), "Aufnahme".into()),
+        ..Default::default()
+    };
+    s.navigate(1);
+    s.profile(2);
+    s.assign(0, 9);
+    s.navigate(4);
+    let mut rt = rune::Runtime::new(
+        s,
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    assert_eq!(rt.state.desktop.language, Language::German);
+    for (x, expected) in [(697., Language::English), (610., Language::German)] {
+        rt.pointer_down(x, 188.);
+        rt.pointer_up(x, 188.);
+        for _ in 0..15 {
+            rt.frame(0.05);
+        }
+        assert_eq!(rt.state.desktop.language, expected);
+        assert_eq!(rt.state.desktop.profile, 2);
+        assert_eq!(rt.state.desktop.keys(), [9, 5, 2]);
+        assert!(matches!(&rt.state.phase, Phase::Draft(_, body) if body == "Aufnahme"));
+    }
+    let report = Report::Comparison {
+        original: Ok("Keine Sprache erkannt".into()),
+        adjusted: Err("Keine Sprache erkannt"),
+        mode: "Manuell",
+        boost: 3.,
+    };
+    assert_eq!(
+        report.render(Language::English),
+        "A · Original\nKeine Sprache erkannt\n\nB · Manual +3.0 dB\nNo speech detected"
+    );
+    assert_eq!(
+        Language::English.message("Keine Sprache erkannt · Regler 55 %\nVersuch 70 %."),
+        "No speech detected · Dial 55 %\nTry 70%."
+    );
+}
+
+#[test]
+fn canceled_drag_clears_feedback_and_clicks_still_assign() {
+    let mut s = State::default();
+    s.navigate(1);
+    s.set_language(Language::English);
+    let mut rt = rune::Runtime::new(
+        s,
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    rt.pointer_down(710., 240.);
+    for x in [680., 520., 389.] {
+        rt.pointer_move(x, 248.);
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.state.desktop.dragging, Some(3));
+    assert_eq!(rt.state.desktop.drop_target, Some(0));
+    rt.pointer_move(200., 340.);
+    rt.frame(0.016);
+    assert_eq!(rt.state.desktop.drop_target, None);
+    rt.pointer_up(200., 340.);
+    rt.frame(0.016);
+    assert_eq!(rt.state.desktop.dragging, None);
+    assert_eq!(rt.state.desktop.selected, None);
+    assert_eq!(rt.state.desktop.keys(), [0, 1, 2]);
+    rt.pointer_down(710., 240.);
+    rt.pointer_up(710., 240.);
+    rt.frame(0.016);
+    assert_eq!(rt.state.desktop.selected, Some(3));
+    rt.pointer_down(390., 300.);
+    rt.pointer_up(390., 300.);
+    rt.frame(0.016);
+    assert_eq!(rt.state.desktop.keys(), [0, 3, 2]);
+    assert_eq!(rt.state.desktop.selected, None);
+}
+
+#[test]
 fn drag_to_bind_in_one_profile_and_restore() {
     let mut rt = rune::Runtime::new(
         State::default(),
@@ -693,6 +782,8 @@ fn drag_to_bind_in_one_profile_and_restore() {
     }
     rt.pointer_up(317., 243.);
     rt.frame(0.016);
+    assert_eq!(rt.state.desktop.dragging, None);
+    assert_eq!(rt.state.desktop.drop_target, None);
     assert_eq!(rt.state.desktop.keys(), [3, 1, 2]);
     rt.state.profile(1);
     rt.state.assign(1, 9);

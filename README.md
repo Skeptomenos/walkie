@@ -12,7 +12,7 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
   <img src="docs/images/draft.png" width="46%" alt="A sample prompt ready for review in Walkie">
 </p>
 
-*The same display before and after dictation. The laptop icon means local preview. The current UI is in German; “Entwurf” means draft.*
+*The same display before and after dictation. The laptop icon means local preview. In these German screenshots, “Entwurf” means draft.*
 
 ## Try your first recording
 
@@ -20,11 +20,13 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
 
 ### Development UI
 
-The local build has five views. **Mikrofon** keeps the digital twin visible above the draft. Click a cover to slide it off or back on. **Modus** selects Text or RAW and toggles Debug. **Einstellungen** also controls the one-take RAM buffer. **Sensoren** shows grip, motion, and key events. Return to Mikrofon for USB dictation.
+Go to **Einstellungen → Sprache** to switch between **Deutsch** (default) and **English**. Walkie remembers the interface language on this Mac. The setting leaves the Hex transcription language unchanged.
 
-In **Control Center**, choose a profile and gesture, then drag an action onto a button or click an action and its destination. Profiles are stored in `~/Library/Application Support/Walkie/controls-v1.json`. Testfeld previews physical button gestures without sending anything. The main view’s clickable icons run single-press actions on the local draft. Send uses the selected personal OpenCode session. Physical side buttons do not send or type into other apps.
+**Microphone** keeps the digital twin visible above the draft. Click a cover to slide it off or back on. **Mode** selects Text or RAW and toggles Debug. **Settings** also controls the one-take RAM buffer. **Sensors** shows grip, motion, and key events. Return to Microphone for USB dictation.
 
-In **Audio-Labor**, use Testsignal to preview clipping. With a buffered USB take, choose Letzte Aufnahme and compare the original against adaptive or fixed gain (0–12 dB) using Hex A/B. Gain affects only the comparison. WAV export preserves the original.
+In **Control Center**, choose a profile and gesture. Drag an action from the right onto one of the three highlighted side buttons, or click the action and then the button. The grip stays assigned to recording. Profiles are stored in `~/Library/Application Support/Walkie/controls-v1.json`. **Test** previews physical button gestures without sending anything. The main view’s clickable icons run single-press actions on the local draft. Send uses the selected personal OpenCode session. Physical side buttons do not send or type into other apps.
+
+In **Audio Lab**, use **Test signal** to preview clipping. With a buffered USB take, choose **Last recording** and compare the original against adaptive or fixed gain (0–12 dB) using Hex A/B. Gain affects only the comparison. WAV export preserves the original.
 
 In the development build, hold the microphone icon beside the orange lever to dictate with Hex’s default input. Use the physical grip for USB audio. Click the battery icon to select Alkaline or NiMH. Walkie remembers the selection locally. Unknown shows the combined AAA voltage only. The bars and low-voltage warning are provisional estimates from unloaded readings on USB. Hover for voltage. Three consecutive critical readings trigger a warning. The thresholds have not been calibrated against battery discharge tests.
 

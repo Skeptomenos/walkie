@@ -29,6 +29,9 @@ fn defaults() -> Map {
 }
 #[derive(Default)]
 pub struct Desktop {
+    pub language: Language,
+    pub dragging: Option<usize>,
+    pub drop_target: Option<usize>,
     pub signal: bool,
     pub page: usize,
     pub menu: usize,
@@ -47,6 +50,10 @@ pub struct Desktop {
     previous: Option<Map>,
 }
 impl Desktop {
+    pub fn end_drag(&mut self) {
+        self.dragging = None;
+        self.drop_target = None;
+    }
     pub fn clear_test(&mut self) {
         self.sample.clear();
         self.feedback.clear();
@@ -56,7 +63,12 @@ impl Desktop {
     }
     fn preview(&mut self, slot: usize, gesture: usize) {
         let a = self.bindings.unwrap_or_else(defaults)[self.profile][gesture][slot];
-        self.feedback = format!("{} · {}", GESTURES[gesture], ACTIONS[a]);
+        let lang = self.language;
+        self.feedback = format!(
+            "{} · {}",
+            lang.text(GESTURES[gesture]),
+            lang.text(ACTIONS[a])
+        );
         if self.highlighted && matches!(a, 2 | 3 | 4 | 7) {
             self.sample.clear()
         }
@@ -64,18 +76,19 @@ impl Desktop {
         match a {
             0 => {
                 self.sample.clear();
-                self.feedback = "Absenden simuliert".into()
+                self.feedback = lang.text("Absenden simuliert").into()
             }
             1 => self.sample.clear(),
-            2 => self.sample.push_str("Testdiktat. "),
+            2 => self.sample.push_str(lang.text("Testdiktat. ")),
             3 => self.sample.push('\n'),
             4 => self.sample.push('\t'),
             7 => self.sample.push(' '),
-            8 => self.feedback = "Kopieren simuliert".into(),
+            8 => self.feedback = lang.text("Kopieren simuliert").into(),
             9 | 10 => {
                 self.feedback = format!(
-                    "Profil → {}",
-                    PROFILES[(self.profile + if a == 9 { 1 } else { 4 }) % 5]
+                    "{} → {}",
+                    lang.text("Profil"),
+                    lang.text(PROFILES[(self.profile + if a == 9 { 1 } else { 4 }) % 5])
                 )
             }
             _ => {}
@@ -163,6 +176,7 @@ impl State {
         self.battery_menu = false;
         self.choosing = false;
         self.desktop.selected = None;
+        self.desktop.end_drag();
         self.desktop.test = false;
         self.desktop.clear_test();
         if n == self.desktop.page {

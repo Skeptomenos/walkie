@@ -1,5 +1,39 @@
 use super::{Take, direct, save};
+use crate::Language;
 use std::sync::Arc;
+
+// Keep transcripts and paths separate so switching language can refresh
+// a completed comparison without running Hex again.
+pub enum Report {
+    Message(&'static str),
+    Saved(std::path::PathBuf),
+    Comparison {
+        original: Result<String, &'static str>,
+        adjusted: Result<String, &'static str>,
+        mode: &'static str,
+        boost: f32,
+    },
+}
+
+impl Report {
+    pub fn render(&self, lang: Language) -> String {
+        match self {
+            Self::Message(msg) => lang.text(msg).into(),
+            Self::Saved(path) => format!("{}\n{}", lang.text("Original gesichert"), path.display()),
+            Self::Comparison {
+                original,
+                adjusted,
+                mode,
+                boost,
+            } => format!(
+                "A · Original\n{}\n\nB · {} +{boost:.1} dB\n{}",
+                original.as_deref().unwrap_or_else(|e| lang.text(e)),
+                lang.text(mode),
+                adjusted.as_deref().unwrap_or_else(|e| lang.text(e)),
+            ),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Clip {
@@ -17,17 +51,19 @@ impl Clip {
         }
     }
 
-    pub fn describe(&self) -> String {
+    pub fn describe(&self, lang: Language) -> String {
         format!(
-            "Letzte Aufnahme · {:.1} s · Regler {} %",
+            "{} · {:.1} s · {} {} %",
+            lang.text("Letzte Aufnahme"),
             self.pcm.len() as f32 / (2 * crate::usb_meter::RATE) as f32,
+            lang.text("Regler"),
             self.trim
         )
     }
 
-    pub fn export(&self) -> String {
+    pub fn export(&self) -> Report {
         let Some(home) = std::env::home_dir() else {
-            return "Kein Benutzerordner".into();
+            return Report::Message("Kein Benutzerordner");
         };
         let info = serde_json::json!({"source":"RAM","trim_percent":self.trim,"rate_hz":crate::usb_meter::RATE,"software_gain_db":0,"rejected":self.rejected});
         match save(
@@ -35,8 +71,8 @@ impl Clip {
             &self.pcm,
             Some(&info),
         ) {
-            Ok(path) => format!("Original gesichert\n{}", path.display()),
-            Err(_) => "Export unvollständig · Speicher prüfen".into(),
+            Ok(path) => Report::Saved(path),
+            Err(_) => Report::Message("Export unvollständig · Speicher prüfen"),
         }
     }
 
@@ -56,15 +92,15 @@ impl Clip {
             .collect()
     }
 
-    pub fn compare(&self, gain: Option<u8>) -> String {
+    pub fn compare(&self, gain: Option<u8>) -> Report {
         if let Some(reason) = self.rejected {
-            return reason.into();
+            return Report::Message(reason);
         }
         // Both runs use the same timed model, without CLI files or gain retries.
         let render = |pcm: &[u8]| match direct(pcm) {
-            Ok(Some(text)) if text.is_empty() => "Keine Sprache erkannt".into(),
-            Ok(Some(text)) => text,
-            _ => "Hex-API nicht verfügbar".into(),
+            Ok(Some(text)) if text.is_empty() => Err("Keine Sprache erkannt"),
+            Ok(Some(text)) => Ok(text),
+            _ => Err("Hex-API nicht verfügbar"),
         };
         let original = render(&self.pcm);
         let (processed, boost) = if let Some(db) = gain {
@@ -94,7 +130,12 @@ impl Clip {
         } else {
             "Adaptiv · max."
         };
-        format!("A · Original\n{original}\n\nB · {mode} +{boost:.1} dB\n{adjusted}")
+        Report::Comparison {
+            original,
+            adjusted,
+            mode,
+            boost,
+        }
     }
 }
 

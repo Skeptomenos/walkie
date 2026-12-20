@@ -3,12 +3,15 @@ mod audio;
 mod background;
 mod battery;
 mod controls;
+mod language;
 mod monitor;
 mod process;
 #[cfg_attr(test, allow(dead_code))]
 mod targets;
 mod usb_meter;
 
+use audio::lab::Report;
+use language::Language;
 use rune::{AppSpec, Color, Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, col, row, text};
 use std::sync::mpsc::{self, Receiver};
 #[cfg(test)]
@@ -57,14 +60,14 @@ struct Lab {
     playback_view: bool,
     enabled: bool,
     clip: Option<audio::lab::Clip>,
-    report: String,
-    pending: Option<Receiver<String>>,
+    report: Option<Report>,
+    pending: Option<Receiver<Report>>,
 }
 
 impl Lab {
     fn remember(&mut self, take: &audio::Take) {
         if self.enabled {
-            self.report.clear();
+            self.report = None;
             self.pending = None;
             self.clip = Some(audio::lab::Clip::from_take(take));
         }
@@ -73,11 +76,11 @@ impl Lab {
         let Some(rx) = &self.pending else {
             return false;
         };
-        self.report = match rx.try_recv() {
+        self.report = Some(match rx.try_recv() {
             Ok(report) => report,
             Err(mpsc::TryRecvError::Empty) => return false,
-            Err(_) => "Labor unterbrochen".into(),
-        };
+            Err(_) => Report::Message("Labor unterbrochen"),
+        });
         self.pending = None;
         true
     }
@@ -85,6 +88,7 @@ impl Lab {
 
 #[derive(Default)]
 struct State {
+    tray: std::sync::Weak<rune::Tray>,
     last_navigation: (usize, usize),
     desktop: controls::Desktop,
     battery_kind: battery::Kind,
@@ -114,6 +118,20 @@ struct State {
 }
 
 impl State {
+    fn set_language(&mut self, lang: Language) {
+        if lang.save().is_err() {
+            self.message = "Sprache nicht gespeichert".into();
+            return;
+        }
+        self.desktop.language = lang;
+        if self.message == "Sprache nicht gespeichert" {
+            self.message.clear();
+        }
+        if let Some(tray) = self.tray.upgrade() {
+            tray.set_menu(tray_menu(lang));
+        }
+    }
+
     fn lab_action(&mut self, key: &str) {
         if !self.lab() && !(key == "p" && self.desktop.page == 4) {
             return;
@@ -134,7 +152,7 @@ impl State {
             return;
         }
         if key == "esc" {
-            lab.report.clear();
+            lab.report = None;
             return;
         }
         let Some(clip) = lab.clip.clone() else { return };
@@ -142,12 +160,11 @@ impl State {
         let gain = lab.gain;
         let (tx, rx) = mpsc::channel();
         lab.pending = Some(rx);
-        lab.report = if export {
+        lab.report = Some(Report::Message(if export {
             "Sichere WAV …"
         } else {
             "Vergleiche Original und Kopie …"
-        }
-        .into();
+        }));
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let report = if export {
@@ -276,7 +293,7 @@ impl State {
                     if self.raw {
                         self.lab_audio.clip = None;
                         self.lab_audio.pending = None;
-                        self.lab_audio.report.clear();
+                        self.lab_audio.report = None;
                     } else {
                         self.lab_audio.remember(&take);
                     }
@@ -576,7 +593,7 @@ impl State {
         if self.lab()
             && (matches!(key, "p" | "v" | "w")
                 || key == "esc"
-                    && !self.lab_audio.report.is_empty()
+                    && self.lab_audio.report.is_some()
                     && self.lab_audio.pending.is_none())
         {
             self.lab_action(key);
@@ -710,6 +727,7 @@ fn app() -> AppSpec<State> {
             s.wake = Some(wake);
             if !cfg!(test) && !std::env::args().skip(1).any(|a| a.starts_with("--")) {
                 s.desktop.load();
+                s.desktop.language = Language::load();
                 s.connect();
             }
             if !cfg!(test) && std::env::var("WALKIE_MONITOR").as_deref() == Ok("1") {
@@ -781,8 +799,19 @@ fn mic_icon() -> rune::TrayIcon {
     rune::TrayIcon::rgba(44, 44, pixels).template(true)
 }
 
+fn tray_menu(lang: Language) -> Vec<rune::TrayItem> {
+    use rune::TrayItem;
+    vec![
+        TrayItem::action("open", lang.text("Walkie öffnen")),
+        TrayItem::action("reset", lang.text("Standardgröße · 766 × 560")),
+        TrayItem::action("hide", lang.text("Ausblenden")),
+        TrayItem::Separator,
+        TrayItem::action("quit", lang.text("Walkie beenden")),
+    ]
+}
+
 fn main() {
-    use rune::{Tray, TrayEvent, TrayItem, TraySpec};
+    use rune::{Tray, TrayEvent, TraySpec};
     let app = rune::App::new(app()).window_options(
         rune::WindowOptions::default()
             .transparent(true)
@@ -805,13 +834,7 @@ fn main() {
     let handle = app.handle();
     let spec = TraySpec::new("io.github.skeptomenos.walkie", "Walkie", mic_icon())
         .tooltip("Walkie · EP–2350")
-        .menu(vec![
-            TrayItem::action("open", "Walkie öffnen"),
-            TrayItem::action("reset", "Standardgröße · 766 × 560"),
-            TrayItem::action("hide", "Ausblenden"),
-            TrayItem::Separator,
-            TrayItem::action("quit", "Walkie beenden"),
-        ]);
+        .menu(tray_menu(Language::load()));
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => {
             handle.open();
@@ -839,16 +862,20 @@ fn main() {
         _ => {}
     });
     match tray {
-        Ok(_tray) => app
-            .accessory()
-            .keep_running()
-            .on_close(|s, _| {
-                s.disconnect();
-                s.held.clear();
-                s.release();
-                background::poll(s);
-            })
-            .run(),
+        Ok(tray) => {
+            let tray = std::sync::Arc::new(tray);
+            let weak = std::sync::Arc::downgrade(&tray);
+            app.handle().update(move |s, _| s.tray = weak);
+            app.accessory()
+                .keep_running()
+                .on_close(|s, _| {
+                    s.disconnect();
+                    s.held.clear();
+                    s.release();
+                    background::poll(s);
+                })
+                .run()
+        }
         Err(e) => {
             eprintln!("Menüleiste nicht verfügbar: {e}");
             app.run();

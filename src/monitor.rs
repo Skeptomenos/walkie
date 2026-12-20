@@ -385,7 +385,7 @@ impl Panel {
             before != self.twin() || previous != (self.battery.mv, self.battery.critical)
         }
     }
-    pub fn display(&self) -> El {
+    pub fn display(&self, lang: crate::Language) -> El {
         let orange = rgb(0xff7235);
         let dim = rgb(0xc3c6bc);
         let panel = col()
@@ -401,16 +401,17 @@ impl Panel {
             return panel
                 .center()
                 .child(
-                    label(self.error.unwrap_or("USB …"), 15., 500., dim)
+                    label(lang.text(self.error.unwrap_or("USB …")), 15., 500., dim)
                         .key("monitor-connection")
                         .w_full()
                         .wrap(),
                 )
-                .child(label("Esc · zurück", 13., 500., dim).key("monitor-back"));
+                .child(label(lang.text("Esc · zurück"), 13., 500., dim).key("monitor-back"));
         };
         if self.in_lab() {
             let Some((peak, rms)) = s.level else {
-                return panel.child(label("USB  /  PEGEL", 12., 600., dim).key("audio-wait"));
+                return panel
+                    .child(label(lang.text("USB  /  PEGEL"), 12., 600., dim).key("audio-wait"));
             };
             let db = |v: f32| 20. * (v / 32768.).log10();
             let number = |v: f32| {
@@ -440,10 +441,10 @@ impl Panel {
                     row()
                         .w_full()
                         .items_center()
-                        .child(label("USB  /  PEGEL", 12., 600., dim))
+                        .child(label(lang.text("USB  /  PEGEL"), 12., 600., dim))
                         .child(col().grow(1.))
                         .child(label(
-                            &format!("Griff {:.0} %", s.raw * 100.),
+                            &format!("{} {:.0} %", lang.text("Griff"), s.raw * 100.),
                             13.,
                             500.,
                             dim,
@@ -460,7 +461,7 @@ impl Panel {
                             if self.maximum >= 32767 {
                                 "CLIP"
                             } else if s.raw < 0.1 {
-                                "Griff drücken"
+                                lang.text("Griff drücken")
                             } else {
                                 "LIVE"
                             },
@@ -495,7 +496,7 @@ impl Panel {
                                         db(self.maximum as f32) - db(v as f32)
                                     ),
                                     Some(v) => format!("A {}", number(v as f32)),
-                                    None => "A merken".into(),
+                                    None => lang.text("A merken").into(),
                                 },
                                 13.,
                                 550.,
@@ -503,7 +504,7 @@ impl Panel {
                             )
                             .role("button")
                             .key("compare-level")
-                            .help("Max als Referenz A speichern und Messung B starten")
+                            .help(lang.text("Max als Referenz A speichern und Messung B starten"))
                             .cursor(rune::Cursor::Pointer)
                             .on_press(|s: &mut super::State| {
                                 if let Some(p) = &mut s.sensors
@@ -517,7 +518,7 @@ impl Panel {
                         )
                         .child(col().grow(1.))
                         .child(
-                            label("Zurücksetzen", 13., 550., orange)
+                            label(lang.text("Zurücksetzen"), 13., 550., orange)
                                 .role("button")
                                 .key("reset-level")
                                 .cursor(rune::Cursor::Pointer)
@@ -593,7 +594,7 @@ impl Panel {
                             .w_full()
                             .items_center()
                             .child(label(
-                                name,
+                                lang.text(name),
                                 15.,
                                 550.,
                                 if name == "Griff" && s.down[3] {
@@ -619,8 +620,8 @@ impl Panel {
             );
         }
         let event = match self.values.last {
-            Some(Event::Press(i)) => format!("{}  ↓", NAMES[i]),
-            Some(Event::Release(i, ms)) => format!("{}  ↑   {ms} ms", NAMES[i]),
+            Some(Event::Press(i)) => format!("{}  ↓", lang.text(NAMES[i])),
+            Some(Event::Release(i, ms)) => format!("{}  ↑   {ms} ms", lang.text(NAMES[i])),
             None => "—".into(),
         };
         let readings = sensors
@@ -634,7 +635,7 @@ impl Panel {
                     .child(label(&event, 14., 500., orange))
                     .child(col().grow(1.))
                     .child(
-                        label("Maximum löschen", 12., 500., dim)
+                        label(lang.text("Maximum löschen"), 12., 500., dim)
                             .role("button")
                             .cursor(rune::Cursor::Pointer)
                             .on_press(|s: &mut super::State| {
@@ -646,7 +647,7 @@ impl Panel {
             );
         panel.child(readings)
     }
-    pub fn buttons(&self) -> El {
+    pub fn buttons(&self, lang: crate::Language) -> El {
         let mut r = row().w_full().gap(12.);
         for (i, color) in [0xff6020, 0xfaf9f5, 0x535452].into_iter().enumerate() {
             let down = self.values.sample.is_some_and(|s| s.down[i]);
@@ -665,7 +666,7 @@ impl Panel {
                             rgb(0x30312e)
                         }),
                     ))
-                    .child(label(NAMES[i], 12., 550., rgb(0x191a18))),
+                    .child(label(lang.text(NAMES[i]), 12., 550., rgb(0x191a18))),
             );
         }
         r
