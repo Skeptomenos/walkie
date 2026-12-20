@@ -14,6 +14,8 @@ const SHORTCUT: &str = "ctrl+alt+shift+r";
 
 #[derive(Default)]
 pub(super) struct Background {
+    #[cfg(not(test))]
+    editor: focus::EditorWatch,
     undo: Option<(Field, String)>,
     pub style: indicator::Style,
     indicator: Option<OverlayHandle<Indicator>>,
@@ -209,6 +211,7 @@ impl Background {
                             focus::CHANGED => "Entwurf · Fokus gewechselt",
                             focus::UNSUPPORTED => "Entwurf · Feld nicht unterstützt",
                             focus::NOT_EMPTY => "Entwurf · Feld nicht leer",
+                            "Zwischenablage belegt" => "Zwischenablage belegt",
                             _ => "Einfügen unbestätigt · Textfeld prüfen",
                         }
                     }
@@ -324,6 +327,11 @@ fn stop_shortcut(s: &mut State) {
 }
 
 pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
+    crate::paste::poll(tx, false);
+    #[cfg(not(test))]
+    if s.background.external() && s.standby.is_some() && !s.background.suspended() {
+        s.background.editor.warm();
+    }
     stop_shortcut(s);
     // Keep an observed focus change latched even if the user switches back.
     // USB wakes stop while Hex works, so also schedule a hidden-window wake.

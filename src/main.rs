@@ -9,6 +9,7 @@ mod indicator;
 mod language;
 mod monitor;
 mod notch;
+mod paste;
 mod process;
 #[cfg_attr(test, allow(dead_code))]
 mod targets;
@@ -952,6 +953,7 @@ fn main() {
                 s.refresh_permission();
             }),
             "quit" => handle.update(|s, tx| {
+                paste::poll(tx, true);
                 // Give the RAM reader a chance to restore the mic before the
                 // process exits, including a grip racing the tray command.
                 let session = match &s.phase {

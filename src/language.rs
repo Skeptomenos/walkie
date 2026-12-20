@@ -72,6 +72,7 @@ impl Language {
             "Stopp" => "Stop",
             "Alles markiert" => "All selected",
             "Aktion nicht verfügbar" => "Action unavailable",
+            "Zwischenablage belegt" => "Clipboard unavailable",
             "USB nicht bereit" => "USB not ready",
             "Punktmatrix" => "Dot matrix",
             "Rote Welle" => "Red wave",

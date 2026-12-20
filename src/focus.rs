@@ -1,5 +1,5 @@
-//! Field-specific insertion. Only OpenCode's whole-value editor needs a
-//! transient text snapshot. Key events require explicit side-button actions.
+//! Field-specific insertion. Never replace a populated OpenCode composer:
+//! its accessible text omits the identity of inline attachments.
 use std::{ffi::c_void, ptr};
 
 pub const PERMISSION: &str = "Bedienungshilfen für Walkie erlauben";
@@ -9,6 +9,11 @@ pub const NOT_EMPTY: &str = "Einfügen nur in ein leeres Feld möglich";
 const UNCONFIRMED: &str = "Einfügen unbestätigt · Textfeld prüfen";
 type Result<T> = std::result::Result<T, &'static str>;
 type Ref = *const c_void;
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -28,7 +33,9 @@ unsafe extern "C" {
         value: *mut Ref,
     ) -> i32;
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
+    fn CGPreflightPostEventAccess() -> bool;
     fn CGEventSetFlags(event: Ref, flags: u64);
+    fn CGEventKeyboardSetUnicodeString(event: Ref, count: usize, text: *const u16);
     fn CGEventPostToPid(pid: i32, event: Ref);
     fn AXUIElementIsAttributeSettable(element: Ref, name: Ref, writable: *mut u8) -> i32;
     fn AXUIElementSetAttributeValue(element: Ref, name: Ref, value: Ref) -> i32;
@@ -196,14 +203,41 @@ impl Element {
         }
         Ok(Self(value))
     }
-    fn snapshot(&self, count: isize) -> Result<Vec<u16>> {
-        let value = self.required("AXValue")?;
-        // SAFETY: check the type, then require a complete UTF-16 representation.
-        if !(1..=1_048_576).contains(&count)
-            || unsafe {
-                CFGetTypeID(value.0) != CFStringGetTypeID() || CFStringGetLength(value.0) != count
-            }
+    fn range_text(&self, range: &Owned) -> Result<Owned> {
+        let key = Owned::string("AXStringForRange")?;
+        let mut raw = ptr::null();
+        // SAFETY: the retained range and name outlive the copy operation.
+        if unsafe {
+            AXUIElementCopyParameterizedAttributeValue(self.raw(), key.0, range.0, &mut raw)
+        } != 0
+            || raw.is_null()
         {
+            return Err(UNSUPPORTED);
+        }
+        Ok(Owned(raw))
+    }
+
+    fn snapshot(&self, count: isize) -> Result<Vec<u16>> {
+        if !(1..=1_048_576).contains(&count) {
+            return Err(UNSUPPORTED);
+        }
+        let complete = |value: &Owned| {
+            // SAFETY: read the length only after confirming the CFString type.
+            unsafe {
+                CFGetTypeID(value.0) == CFStringGetTypeID() && CFStringGetLength(value.0) == count
+            }
+        };
+        // An attachment may be represented by a different label in AXValue.
+        // Use the range representation only if it agrees with the AX offsets.
+        let value = match self.required("AXValue") {
+            Ok(value) if complete(&value) => value,
+            _ => self.range_text(&range_value(Range {
+                location: 0,
+                length: count,
+            })?)?,
+        };
+        // SAFETY: check the type, then require a complete UTF-16 representation.
+        if !complete(&value) {
             return Err(UNSUPPORTED);
         }
         let mut units = vec![0; count as usize];
@@ -222,7 +256,9 @@ impl Element {
     }
 
     fn selection(&self) -> Result<Range> {
-        let value = self.required("AXSelectedTextRange")?;
+        Self::decode_selection(self.required("AXSelectedTextRange")?)
+    }
+    fn decode_selection(value: Owned) -> Result<Range> {
         let mut range = Range::default();
         // SAFETY: 4 is kAXValueTypeCFRange. Range has the two native CFIndex fields.
         if unsafe {
@@ -277,6 +313,7 @@ pub struct Field {
 #[derive(PartialEq)]
 enum Write {
     KeyOnly,
+    Paste,
     Selection,
     EmptyValue,
     Composer(Vec<u16>),
@@ -285,7 +322,91 @@ enum Write {
 fn opencode(pid: i32) -> bool {
     objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .and_then(|app| app.bundleIdentifier())
-        .is_some_and(|id| id.to_string() == "ai.opencode.desktop")
+        .is_some_and(|id| {
+            matches!(
+                id.to_string().as_str(),
+                "ai.opencode.desktop" | "anomaly.opencode-rune"
+            )
+        })
+}
+
+fn electron(pid: i32) -> bool {
+    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|app| app.bundleURL())
+        .and_then(|url| url.to_file_path())
+        .is_some_and(|p| {
+            p.join("Contents/Frameworks/Electron Framework.framework")
+                .is_dir()
+        })
+}
+
+fn front_pid() -> Option<i32> {
+    objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map(|app| app.processIdentifier())
+        .filter(|&pid| pid > 0 && pid as u32 != std::process::id())
+}
+
+fn application(pid: i32) -> Result<Element> {
+    // SAFETY: Create returns a retained object if the process exists.
+    let raw = unsafe { AXUIElementCreateApplication(pid) };
+    if raw.is_null() {
+        return Err(UNSUPPORTED);
+    }
+    let app = Element(Owned(raw));
+    // SAFETY: the retained application outlives the timeout setter.
+    if unsafe { AXUIElementSetMessagingTimeout(raw, 0.15) } != 0 {
+        return Err(UNSUPPORTED);
+    }
+    Ok(app)
+}
+
+thread_local! {
+    static ELECTRON: std::cell::RefCell<std::collections::HashSet<i32>> = Default::default();
+}
+
+fn enable_electron_tree(pid: i32) {
+    // Electron may expose just the window until an assistive client requests
+    // its accessibility tree. This is a runtime flag on the active app only.
+    if ELECTRON.with_borrow(|seen| seen.contains(&pid)) {
+        return;
+    }
+    let Ok(app) = application(pid) else { return };
+    let Ok(key) = Owned::string("AXManualAccessibility") else {
+        return;
+    };
+    // SAFETY: app and attribute are live; kCFBooleanTrue is process-global.
+    if unsafe { AXUIElementSetAttributeValue(app.raw(), key.0, kCFBooleanTrue) } == 0 {
+        ELECTRON.with_borrow_mut(|seen| seen.insert(pid));
+    }
+}
+
+#[derive(Default)]
+pub struct EditorWatch {
+    last: Option<i32>,
+    next: Option<std::time::Instant>,
+}
+
+impl EditorWatch {
+    pub fn warm(&mut self) {
+        let now = std::time::Instant::now();
+        if self.next.is_some_and(|t| t > now) {
+            return;
+        }
+        self.next = Some(now + std::time::Duration::from_millis(250));
+        let pid = front_pid();
+        if self.last != pid {
+            self.last = pid;
+            if let Some(pid) = pid
+                && electron(pid)
+                && trusted()
+            {
+                // Electron debounces these requests for two seconds. Repeating
+                // the request during each focus check postpones it indefinitely.
+                enable_electron_tree(pid);
+            }
+        }
+    }
 }
 
 fn splice(units: &[u16], at: usize, text: &str) -> Result<(String, isize)> {
@@ -388,56 +509,92 @@ impl Field {
         if !trusted() {
             return Err(PERMISSION);
         }
-        // SAFETY: Create returns an owned AXUIElement. Bound requests so a
-        // nonresponsive application cannot stall the recorder indefinitely.
-        let system = unsafe { AXUIElementCreateSystemWide() };
-        if system.is_null() {
+        // SAFETY: this reads the system secure-input flag without key data.
+        if unsafe { IsSecureEventInputEnabled() } != 0 {
             return Err(UNSUPPORTED);
         }
-        let system = Element(Owned(system));
-        // SAFETY: system wraps the retained system-wide AX object.
-        if unsafe { AXUIElementSetMessagingTimeout(system.raw(), 0.15) } != 0 {
-            return Err(UNSUPPORTED);
+        let front = front_pid().ok_or(UNSUPPORTED)?;
+        let is_electron = electron(front);
+        if is_electron {
+            enable_electron_tree(front);
         }
-        let field = system.element("AXFocusedUIElement")?;
+        // Application-scoped lookup also works when the system-wide element
+        // returns kAXErrorCannotComplete for an otherwise accessible editor.
+        let field = application(front)?
+            .element("AXFocusedUIElement")
+            .or_else(|_| {
+                // SAFETY: Create returns an owned AXUIElement. Bound requests so a
+                // nonresponsive application cannot stall the recorder indefinitely.
+                let system = unsafe { AXUIElementCreateSystemWide() };
+                if system.is_null() {
+                    return Err(UNSUPPORTED);
+                }
+                let system = Element(Owned(system));
+                // SAFETY: system wraps the retained system-wide AX object.
+                if unsafe { AXUIElementSetMessagingTimeout(system.raw(), 0.15) } != 0 {
+                    return Err(UNSUPPORTED);
+                }
+                system.element("AXFocusedUIElement")
+            })?;
         let mut pid = 0;
         // SAFETY: field was type-checked; pid is a valid out parameter.
         if unsafe { AXUIElementGetPid(field.raw(), &mut pid) } != 0
             || pid <= 0
             || pid as u32 == std::process::id()
+            || front != pid
         {
             return Err(UNSUPPORTED);
         }
         validate_role(field.required("AXRole")?, field.attribute("AXSubrole")?)?;
-        let enabled = field.required("AXEnabled")?;
-        // SAFETY: compare a retained attribute to the CFBoolean singleton.
-        if unsafe { CFEqual(enabled.0, kCFBooleanTrue) } == 0 {
+        let boolean = |name| -> Result<Option<bool>> {
+            // SAFETY: compare a retained attribute to the CFBoolean singleton.
+            Ok(field
+                .attribute(name)?
+                .map(|v| unsafe { CFEqual(v.0, kCFBooleanTrue) != 0 }))
+        };
+        if boolean("AXEnabled")? == Some(false)
+            || boolean("AXProtectedContent")? == Some(true)
+            || boolean("AXEditable")? == Some(false)
+        {
             return Err(UNSUPPORTED);
         }
         let window = field.element("AXWindow")?;
-        let caret = if keys {
-            field.selection()?
-        } else {
-            field.caret()?
-        };
-        // Preserve the empty-only policy outside OpenCode's editable combo box.
-        let write = if keys && (field.writable("AXSelectedText")? || field.writable("AXValue")?) {
-            Write::KeyOnly
-        } else if field.writable("AXSelectedText")? {
-            Write::Selection
-        } else if field.writable("AXValue")? && field.writable("AXSelectedTextRange")? {
-            let count = field.characters()?;
-            if count > 0
-                && caret.location <= count
-                && opencode(pid)
-                && field.required("AXRole")? == Owned::string("AXComboBox")?
-            {
-                Write::Composer(field.snapshot(count)?)
-            } else {
-                empty_value(&caret, count)?
+        let caret = match field.attribute("AXSelectedTextRange")? {
+            Some(value) => Element::decode_selection(value)?,
+            None => {
+                if let Some(selected) = field.attribute("AXSelectedText")?
+                    && selected != Owned::string("")?
+                {
+                    return Err(UNSUPPORTED);
+                }
+                Range {
+                    location: -1,
+                    length: 0,
+                }
             }
-        } else {
+        };
+        if !keys && caret.length != 0 {
             return Err(UNSUPPORTED);
+        }
+        // A contenteditable text area can accept Cmd-V even if it exposes no
+        // writable AX value. Never treat a generic group/window as an editor.
+        let write = if keys {
+            Write::KeyOnly
+        } else if caret.location < 0 || is_electron {
+            Write::Paste
+        } else if opencode(pid) && field.required("AXRole")? == Owned::string("AXComboBox")? {
+            match field.characters() {
+                Ok(0) if field.writable("AXValue").unwrap_or(false) => empty_value(&caret, 0)?,
+                Ok(n) if n > 0 && caret.location <= n => field
+                    .snapshot(n)
+                    .map(Write::Composer)
+                    .unwrap_or(Write::Paste),
+                _ => Write::Paste,
+            }
+        } else if field.writable("AXSelectedText").unwrap_or(false) {
+            Write::Selection
+        } else {
+            Write::Paste
         };
         Ok(Self {
             pid,
@@ -457,16 +614,31 @@ impl Field {
     }
 
     pub fn insert(&self, text: &str) -> Result<()> {
+        if self.write == Write::Paste {
+            return self.paste(text);
+        }
+        if let Write::Composer(units) = &self.write {
+            let at = self.caret.location as usize;
+            let (expected, end) = splice(units, at, text)?;
+            let expected: Vec<_> = expected.encode_utf16().collect();
+            let insertion = &expected[at..end as usize];
+            if insertion.is_empty() || insertion.iter().any(|u| matches!(u, 0 | 27 | 127)) {
+                return Err(UNSUPPORTED);
+            }
+            if insertion.iter().any(|u| matches!(u, 9 | 10 | 13)) {
+                return self.paste(&String::from_utf16(insertion).map_err(|_| UNSUPPORTED)?);
+            }
+            // A single text event preserves rich editor objects. Key code 0
+            // is never Return. Do not retry if delivery cannot be confirmed.
+            self.post(0, 0, insertion)?;
+            return self.confirm_composer(&expected, end);
+        }
         let key = Owned::string(match self.write {
-            Write::KeyOnly => return Err(UNSUPPORTED),
             Write::Selection => "AXSelectedText",
-            Write::EmptyValue | Write::Composer(_) => "AXValue",
+            Write::EmptyValue => "AXValue",
+            _ => return Err(UNSUPPORTED),
         })?;
-        let edit = match &self.write {
-            Write::Composer(units) => Some(splice(units, self.caret.location as usize, text)?),
-            _ => None,
-        };
-        let value = Owned::string(edit.as_ref().map_or(text, |(s, _)| s.as_str()))?;
+        let value = Owned::string(text)?;
         let length = text.encode_utf16().count() as isize;
         self.check()?;
         // SAFETY: target the original verified field, never an ambient keyboard
@@ -476,7 +648,6 @@ impl Field {
         }
         // A custom editor may publish its new accessibility tree on the next frame.
         // Only retry the read, never the write.
-        let mut moved = false;
         for delay in [0, 16, 32, 48, 64] {
             if delay > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(delay));
@@ -487,47 +658,48 @@ impl Field {
                     .caret()
                     .is_ok_and(|after| after.location - self.caret.location == length),
                 Write::EmptyValue => self.field.characters() == Ok(length),
-                Write::Composer(_) => {
-                    let Some((expected, cursor)) = &edit else {
-                        return Err(UNCONFIRMED);
-                    };
-                    let count = expected.encode_utf16().count() as isize;
-                    if self.field.characters() != Ok(count)
-                        || !self.field.required("AXValue").is_ok_and(|v| v == value)
-                    {
-                        continue;
-                    }
-                    let Ok(after) = self.field.caret() else {
-                        continue;
-                    };
-                    if after.location == *cursor {
-                        return Ok(());
-                    }
-                    if !moved && (after.location == count || after == self.caret) {
-                        let current = Self::capture().map_err(|_| UNCONFIRMED)?;
-                        if current.pid != self.pid
-                            || current.window != self.window
-                            || current.field != self.field
-                            || current.caret != after
-                            || !matches!(current.write,Write::Composer(ref v) if v.iter().copied().eq(expected.encode_utf16()))
-                        {
-                            return Err(UNCONFIRMED);
-                        }
-                        let target = Range {
-                            location: *cursor,
-                            length: 0,
-                        };
-                        self.field.set(
-                            "AXSelectedTextRange",
-                            &range_value(target).map_err(|_| UNCONFIRMED)?,
-                        )?;
-                        moved = true;
-                    }
-                    false
-                }
-                Write::KeyOnly => unreachable!(),
+                Write::Composer(_) | Write::KeyOnly | Write::Paste => unreachable!(),
             };
             if confirmed {
+                return Ok(());
+            }
+        }
+        Err(UNCONFIRMED)
+    }
+
+    fn paste(&self, text: &str) -> Result<()> {
+        // SAFETY: preflight is read-only and does not prompt.
+        if !unsafe { CGPreflightPostEventAccess() } {
+            return Err(PERMISSION);
+        }
+        self.check()?;
+        let dispatch = self.prepare_key(9, 1 << 20, &[])?;
+        crate::paste::send(text, || self.check(), dispatch)?;
+        // Dispatch is not evidence that an editor accepted the text. Do not
+        // issue a second write. Keep the transcript recoverable on uncertainty.
+        if self.caret.location >= 0 {
+            let expected = self.caret.location + text.encode_utf16().count() as isize;
+            for delay in [8, 16, 32, 48, 64] {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                if self.field.caret().is_ok_and(|r| r.location == expected) {
+                    return Ok(());
+                }
+            }
+            return Err(UNCONFIRMED);
+        }
+        Ok(())
+    }
+
+    fn confirm_composer(&self, expected: &[u16], end: isize) -> Result<()> {
+        for delay in [0, 16, 32, 48, 64] {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            if self.field.caret().is_ok_and(|r| r.location == end)
+                && self.field.characters() == Ok(expected.len() as isize)
+                && self
+                    .field
+                    .snapshot(expected.len() as isize)
+                    .is_ok_and(|value| value == expected)
+            {
                 return Ok(());
             }
         }
@@ -543,6 +715,25 @@ impl Field {
             8 if self.caret.length > 0 => (8, 1 << 20), // Command-C
             _ => return Err(UNSUPPORTED),
         };
+        self.post(key, flags, &[])
+    }
+
+    fn post(&self, key: u16, flags: u64, units: &[u16]) -> Result<()> {
+        let dispatch = self.prepare_key(key, flags, units)?;
+        self.check()?;
+        dispatch()
+    }
+
+    fn prepare_key(
+        &self,
+        key: u16,
+        flags: u64,
+        units: &[u16],
+    ) -> Result<impl FnOnce() -> Result<()>> {
+        // SAFETY: preflight is read-only and does not prompt.
+        if !unsafe { CGPreflightPostEventAccess() } {
+            return Err(PERMISSION);
+        }
         let event = |down| {
             // SAFETY: null requests a default source. Both events are owned.
             let raw = unsafe { CGEventCreateKeyboardEvent(ptr::null(), key, down) };
@@ -551,21 +742,32 @@ impl Field {
             }
             // SAFETY: a non-null keyboard event accepts CGEventFlags.
             unsafe { CGEventSetFlags(raw, flags) };
+            if !units.is_empty() {
+                // SAFETY: CoreGraphics copies exactly this many UTF-16 units.
+                unsafe { CGEventKeyboardSetUnicodeString(raw, units.len(), units.as_ptr()) };
+            }
             Ok(Owned(raw))
         };
-        let down = event(true)?;
-        let up = event(false)?;
-        self.check()?;
-        // SAFETY: target only the just-verified process. Never retry a key.
-        unsafe {
-            CGEventPostToPid(self.pid, down.0);
-            CGEventPostToPid(self.pid, up.0);
-        }
-        Ok(())
+        // Move both owners into the closure. Capturing just their raw pointer
+        // fields would release the events before the caller dispatches them.
+        let events = [event(true)?, event(false)?];
+        Ok(move || {
+            if front_pid() != Some(self.pid) {
+                return Err(CHANGED);
+            }
+            for event in events {
+                // SAFETY: the owner lives through this post to the verified process.
+                unsafe { CGEventPostToPid(self.pid, event.0) };
+            }
+            Ok(())
+        })
     }
 
     // Never issue a global Undo: it could remove a later user edit.
     pub fn undo(&self, text: &str) -> Result<()> {
+        if self.write == Write::Paste {
+            return Err(UNSUPPORTED);
+        }
         let current = Self::button_target()?;
         if self.pid != current.pid
             || self.window != current.window
@@ -577,23 +779,30 @@ impl Field {
         let at = self.caret.location;
         if let Write::Composer(original) = &self.write {
             let (expected, end) = splice(original, at as usize, text)?;
+            let expected: Vec<_> = expected.encode_utf16().collect();
             if current.caret.location != end
-                || self.field.required("AXValue")? != Owned::string(&expected)?
+                || self.field.snapshot(self.field.characters()?)? != expected
             {
                 return Err(CHANGED);
             }
-            let value = Owned::string(&String::from_utf16(original).map_err(|_| UNSUPPORTED)?)?;
+            let range = Range {
+                location: at,
+                length: end - at,
+            };
             current.check()?;
-            self.field.set("AXValue", &value)?;
-            for delay in [0, 16, 32, 48] {
-                std::thread::sleep(std::time::Duration::from_millis(delay));
-                if self.field.required("AXValue")? == value {
-                    return self
-                        .field
-                        .set("AXSelectedTextRange", &range_value(self.caret)?);
-                }
+            self.field
+                .set("AXSelectedTextRange", &range_value(range)?)?;
+            let selected = Self::button_target()?;
+            if selected.pid != self.pid
+                || selected.window != self.window
+                || selected.field != self.field
+                || selected.caret != range
+                || self.field.snapshot(self.field.characters()?)? != expected
+            {
+                return Err(CHANGED);
             }
-            return Err(UNCONFIRMED);
+            selected.post(51, 0, &[])?;
+            return self.confirm_composer(original, at);
         }
         let length = text.encode_utf16().count() as isize;
         if current.caret.location != at + length {
@@ -613,17 +822,7 @@ impl Field {
             length,
         };
         let param = range_value(range)?;
-        let key = Owned::string("AXStringForRange")?;
-        let mut raw = ptr::null();
-        // SAFETY: request only the inserted range. Copy returns a retained object.
-        if unsafe {
-            AXUIElementCopyParameterizedAttributeValue(self.field.raw(), key.0, param.0, &mut raw)
-        } != 0
-            || raw.is_null()
-        {
-            return Err(UNSUPPORTED);
-        }
-        if Owned(raw) != expected {
+        if self.field.range_text(&param)? != expected {
             return Err(CHANGED);
         }
         current.check()?;
