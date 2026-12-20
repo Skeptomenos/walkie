@@ -5,6 +5,7 @@ use std::{ffi::c_void, ptr};
 pub const PERMISSION: &str = "Bedienungshilfen für Walkie erlauben";
 pub const CHANGED: &str = "Textfeld oder Cursor gewechselt";
 pub const UNSUPPORTED: &str = "Kein unterstütztes Textfeld";
+pub const NOT_EMPTY: &str = "Einfügen nur in ein leeres Feld möglich";
 const UNCONFIRMED: &str = "Einfügen unbestätigt · Textfeld prüfen";
 type Result<T> = std::result::Result<T, &'static str>;
 type Ref = *const c_void;
@@ -31,6 +32,8 @@ unsafe extern "C" {
     fn CFRelease(value: Ref);
     fn CFEqual(left: Ref, right: Ref) -> u8;
     fn CFGetTypeID(value: Ref) -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(value: Ref, kind: isize, out: *mut isize) -> u8;
     fn CFStringCreateWithBytes(
         allocator: Ref,
         data: *const u8,
@@ -108,7 +111,10 @@ struct Range {
 }
 
 fn validate_role(role: Owned, subrole: Option<Owned>) -> Result<()> {
-    if role != Owned::string("AXTextArea")? && role != Owned::string("AXTextField")? {
+    if role != Owned::string("AXTextArea")?
+        && role != Owned::string("AXTextField")?
+        && role != Owned::string("AXComboBox")?
+    {
         return Err(UNSUPPORTED);
     }
     if let Some(subrole) = subrole
@@ -123,6 +129,31 @@ fn validate_role(role: Owned, subrole: Option<Owned>) -> Result<()> {
 #[derive(PartialEq)]
 struct Element(Owned);
 impl Element {
+    fn writable(&self, name: &str) -> Result<bool> {
+        let key = Owned::string(name)?;
+        let mut writable = 0;
+        // SAFETY: the receiver is a validated AX element and writable is an out byte.
+        match unsafe { AXUIElementIsAttributeSettable(self.raw(), key.0, &mut writable) } {
+            0 => Ok(writable != 0),
+            -25205 => Ok(false),
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    fn characters(&self) -> Result<isize> {
+        let value = self.required("AXNumberOfCharacters")?;
+        let mut count = -1;
+        // SAFETY: kCFNumberCFIndexType (14) writes one signed pointer-sized integer.
+        if unsafe {
+            CFGetTypeID(value.0) != CFNumberGetTypeID()
+                || CFNumberGetValue(value.0, 14, &mut count) == 0
+        } || count < 0
+        {
+            return Err(UNSUPPORTED);
+        }
+        Ok(count)
+    }
+
     fn raw(&self) -> Ref {
         (self.0).0
     }
@@ -169,6 +200,21 @@ pub struct Field {
     window: Element,
     field: Element,
     caret: Range,
+    write: Write,
+}
+
+#[derive(Debug, PartialEq)]
+enum Write {
+    Selection,
+    EmptyValue,
+}
+
+fn empty_value(caret: &Range, characters: isize) -> Result<Write> {
+    if caret.location == 0 && caret.length == 0 && characters == 0 {
+        Ok(Write::EmptyValue)
+    } else {
+        Err(NOT_EMPTY)
+    }
 }
 
 impl Field {
@@ -202,18 +248,22 @@ impl Field {
         if unsafe { CFEqual(enabled.0, kCFBooleanTrue) } == 0 {
             return Err(UNSUPPORTED);
         }
-        let mut writable = 0;
-        let key = Owned::string("AXSelectedText")?;
-        // SAFETY: only query writability; never fetch the selected text.
-        if unsafe { AXUIElementIsAttributeSettable(field.raw(), key.0, &mut writable) } != 0
-            || writable == 0
-        {
+        let window = field.element("AXWindow")?;
+        let caret = field.caret()?;
+        // Rune editors expose a read-only selection and writable whole value.
+        // Never reconstruct or overwrite existing text, even at cursor zero.
+        let write = if field.writable("AXSelectedText")? {
+            Write::Selection
+        } else if field.writable("AXValue")? && field.writable("AXSelectedTextRange")? {
+            empty_value(&caret, field.characters()?)?
+        } else {
             return Err(UNSUPPORTED);
-        }
+        };
         Ok(Self {
             pid,
-            window: field.element("AXWindow")?,
-            caret: field.caret()?,
+            window,
+            caret,
+            write,
             field,
         })
     }
@@ -227,19 +277,36 @@ impl Field {
     }
 
     pub fn insert(self, text: &str) -> Result<()> {
-        let key = Owned::string("AXSelectedText")?;
+        let key = Owned::string(match self.write {
+            Write::Selection => "AXSelectedText",
+            Write::EmptyValue => "AXValue",
+        })?;
         let value = Owned::string(text)?;
+        let length = text.encode_utf16().count() as isize;
         self.check()?;
         // SAFETY: target the original verified field, never an ambient keyboard
         // destination. An ambiguous timeout must not trigger a second write.
-        if unsafe { AXUIElementSetAttributeValue(self.field.raw(), key.0, value.0) } != 0
-            || !self.field.caret().is_ok_and(|after| {
-                after.location - self.caret.location == text.encode_utf16().count() as isize
-            })
-        {
+        if unsafe { AXUIElementSetAttributeValue(self.field.raw(), key.0, value.0) } != 0 {
             return Err(UNCONFIRMED);
         }
-        Ok(())
+        // A custom editor may publish its new accessibility tree on the next frame.
+        // Only retry the read, never the write.
+        for delay in [0, 16, 32, 48] {
+            if delay > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            let confirmed = match self.write {
+                Write::Selection => self
+                    .field
+                    .caret()
+                    .is_ok_and(|after| after.location - self.caret.location == length),
+                Write::EmptyValue => self.field.characters() == Ok(length),
+            };
+            if confirmed {
+                return Ok(());
+            }
+        }
+        Err(UNCONFIRMED)
     }
 }
 
@@ -248,9 +315,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn whole_value_requires_an_empty_editor_and_caret() {
+        let start = Range::default();
+        assert_eq!(empty_value(&start, 0), Ok(Write::EmptyValue));
+        assert_eq!(empty_value(&start, 7), Err(NOT_EMPTY));
+        assert!(
+            empty_value(
+                &Range {
+                    location: 1,
+                    length: 0
+                },
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            empty_value(
+                &Range {
+                    location: 0,
+                    length: 1
+                },
+                0
+            )
+            .is_err()
+        );
+        assert!(empty_value(&start, -1).is_err());
+    }
+
+    #[test]
     fn secure_and_non_text_controls_are_never_destinations() {
         for (role, subrole, supported) in [
             ("AXTextArea", None, true),
+            ("AXComboBox", None, true),
+            ("AXComboBox", Some("AXSecureTextField"), false),
             ("AXTextField", Some("AXSearchField"), true),
             ("AXTextField", Some("AXSecureTextField"), false),
             ("AXTextArea", Some("AXSecureTextField"), false),

@@ -207,6 +207,8 @@ impl Language {
             "Entwurf · Zugriff fehlt" => "Draft · Accessibility required",
             "Entwurf · Fokus gewechselt" => "Draft · Focus changed",
             "Entwurf · Feld nicht unterstützt" => "Draft · Unsupported field",
+            "Entwurf · Feld nicht leer" => "Draft · Field not empty",
+            "Einfügen nur in ein leeres Feld möglich" => "This editor requires an empty field",
             "Fehler · Walkie öffnen" => "Error · Open Walkie",
             "Debug · WAV + JSON lokal" => "Debug · Local WAV + JSON",
             "Vorgang unterbrochen" => "Operation interrupted",

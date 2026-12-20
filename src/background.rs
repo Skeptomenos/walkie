@@ -116,6 +116,7 @@ impl Background {
                             focus::PERMISSION => "Entwurf · Zugriff fehlt",
                             focus::CHANGED => "Entwurf · Fokus gewechselt",
                             focus::UNSUPPORTED => "Entwurf · Feld nicht unterstützt",
+                            focus::NOT_EMPTY => "Entwurf · Feld nicht leer",
                             _ => "Einfügen unbestätigt · Textfeld prüfen",
                         }
                     }
