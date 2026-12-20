@@ -217,6 +217,25 @@ impl Element {
         Ok(Owned(raw))
     }
 
+    fn fingerprint(&self) -> Result<u64> {
+        use std::hash::{Hash, Hasher};
+        let count = self.characters().or_else(|_| {
+            let value = self.required("AXValue")?;
+            // SAFETY: the retained AX value must be a CFString.
+            unsafe {
+                if CFGetTypeID(value.0) != CFStringGetTypeID() {
+                    return Err(UNSUPPORTED);
+                }
+                Ok(CFStringGetLength(value.0))
+            }
+        })?;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        if count > 0 {
+            self.snapshot(count)?.hash(&mut hash);
+        }
+        Ok(hash.finish())
+    }
+
     fn snapshot(&self, count: isize) -> Result<Vec<u16>> {
         if !(1..=1_048_576).contains(&count) {
             return Err(UNSUPPORTED);
@@ -308,6 +327,8 @@ pub struct Field {
     field: Element,
     caret: Range,
     write: Write,
+    // A cached target is only valid while Walkie or the original app is frontmost.
+    content: Option<u64>,
 }
 
 #[derive(PartialEq)]
@@ -360,10 +381,14 @@ fn electron(pid: i32) -> bool {
 }
 
 fn front_pid() -> Option<i32> {
+    active_pid().filter(|&pid| pid as u32 != std::process::id())
+}
+
+fn active_pid() -> Option<i32> {
     objc2_app_kit::NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .map(|app| app.processIdentifier())
-        .filter(|&pid| pid > 0 && pid as u32 != std::process::id())
+        .filter(|&pid| pid > 0)
 }
 
 fn application(pid: i32) -> Result<Element> {
@@ -402,28 +427,28 @@ fn enable_electron_tree(pid: i32) {
 
 #[derive(Default)]
 pub struct EditorWatch {
-    last: Option<i32>,
+    candidate: Option<Field>,
     next: Option<std::time::Instant>,
 }
 
 impl EditorWatch {
+    pub fn handoff(&mut self) -> Option<Result<Field>> {
+        let candidate = self.candidate.take()?;
+        Some(candidate.remember())
+    }
+
     pub fn warm(&mut self) {
         let now = std::time::Instant::now();
         if self.next.is_some_and(|t| t > now) {
             return;
         }
-        self.next = Some(now + std::time::Duration::from_millis(250));
-        let pid = front_pid();
-        if self.last != pid {
-            self.last = pid;
-            if let Some(pid) = pid
-                && electron(pid)
-                && trusted()
-            {
-                // Electron debounces these requests for two seconds. Repeating
-                // the request during each focus check postpones it indefinitely.
-                enable_electron_tree(pid);
-            }
+        self.next = Some(now + std::time::Duration::from_millis(180));
+        let Some(front) = front_pid() else { return };
+        // Only identity and selection while idle. Never request editor text here.
+        if let Ok(field) = Field::button_target() {
+            self.candidate = Some(field);
+        } else if self.candidate.as_ref().is_some_and(|f| f.pid != front) {
+            self.candidate = None;
         }
     }
 }
@@ -525,6 +550,10 @@ impl Field {
         Self::focused(true)
     }
     fn focused(keys: bool) -> Result<Self> {
+        Self::resolve(front_pid().ok_or(UNSUPPORTED)?, keys, None)
+    }
+
+    fn resolve(front: i32, keys: bool, saved: Option<&Self>) -> Result<Self> {
         if !trusted() {
             return Err(PERMISSION);
         }
@@ -532,29 +561,41 @@ impl Field {
         if unsafe { IsSecureEventInputEnabled() } != 0 {
             return Err(UNSUPPORTED);
         }
-        let front = front_pid().ok_or(UNSUPPORTED)?;
+        let active = active_pid().ok_or(CHANGED)?;
+        if active != front && !(saved.is_some() && active as u32 == std::process::id()) {
+            return Err(CHANGED);
+        }
         let is_electron = electron(front);
         if is_electron {
             enable_electron_tree(front);
         }
         // Application-scoped lookup also works when the system-wide element
         // returns kAXErrorCannotComplete for an otherwise accessible editor.
-        let field = application(front)?
-            .element("AXFocusedUIElement")
-            .or_else(|_| {
-                // SAFETY: Create returns an owned AXUIElement. Bound requests so a
-                // nonresponsive application cannot stall the recorder indefinitely.
-                let system = unsafe { AXUIElementCreateSystemWide() };
-                if system.is_null() {
-                    return Err(UNSUPPORTED);
-                }
-                let system = Element(Owned(system));
-                // SAFETY: system wraps the retained system-wide AX object.
-                if unsafe { AXUIElementSetMessagingTimeout(system.raw(), 0.15) } != 0 {
-                    return Err(UNSUPPORTED);
-                }
-                system.element("AXFocusedUIElement")
-            })?;
+        let field = if let Some(previous) = saved
+            && active != front
+        {
+            // Inactive Electron windows may expose no AXFocusedUIElement.
+            // Reuse only the exact retained field for read-only validation.
+            // SAFETY: previous owns this AX reference; balance this retain in Owned.
+            Element(Owned(unsafe { CFRetain(previous.field.raw()) }))
+        } else {
+            application(front)?
+                .element("AXFocusedUIElement")
+                .or_else(|_| {
+                    // SAFETY: Create returns an owned AXUIElement. Bound requests so a
+                    // nonresponsive application cannot stall the recorder indefinitely.
+                    let system = unsafe { AXUIElementCreateSystemWide() };
+                    if system.is_null() {
+                        return Err(UNSUPPORTED);
+                    }
+                    let system = Element(Owned(system));
+                    // SAFETY: system wraps the retained system-wide AX object.
+                    if unsafe { AXUIElementSetMessagingTimeout(system.raw(), 0.15) } != 0 {
+                        return Err(UNSUPPORTED);
+                    }
+                    system.element("AXFocusedUIElement")
+                })?
+        };
         let mut pid = 0;
         // SAFETY: field was type-checked; pid is a valid out parameter.
         if unsafe { AXUIElementGetPid(field.raw(), &mut pid) } != 0
@@ -581,7 +622,8 @@ impl Field {
         let caret = match field.attribute("AXSelectedTextRange")? {
             Some(value) => Element::decode_selection(value)?,
             None => {
-                if let Some(selected) = field.attribute("AXSelectedText")?
+                if !keys
+                    && let Some(selected) = field.attribute("AXSelectedText")?
                     && selected != Owned::string("")?
                 {
                     return Err(UNSUPPORTED);
@@ -615,17 +657,95 @@ impl Field {
         } else {
             Write::Paste
         };
+        let content = if saved.is_some() {
+            if caret.location < 0 || caret.length != 0 {
+                return Err(UNSUPPORTED);
+            }
+            Some(field.fingerprint()?)
+        } else {
+            None
+        };
         Ok(Self {
             pid,
             window,
             caret,
             write,
             field,
+            content,
         })
     }
 
+    fn same_editor(&self, other: &Self) -> bool {
+        self.pid == other.pid && self.window == other.window && self.field == other.field
+    }
+
+    fn remember(&self) -> Result<Self> {
+        let next = Self::resolve(self.pid, true, Some(self))?;
+        if !self.same_editor(&next) || self.caret != next.caret {
+            return Err(CHANGED);
+        }
+        Ok(next)
+    }
+
+    pub fn after_insert(&self) -> Result<Self> {
+        let next = Self::resolve(self.pid, true, Some(self))?;
+        if !self.same_editor(&next) {
+            return Err(CHANGED);
+        }
+        Ok(next)
+    }
+
+    pub fn revalidate(&self) -> Result<Self> {
+        let next = self.remember()?;
+        if self.content != next.content {
+            return Err(CHANGED);
+        }
+        Ok(next)
+    }
+
+    pub fn frontmost(&self) -> bool {
+        front_pid() == Some(self.pid)
+    }
+
+    pub fn activate(&self) -> Result<()> {
+        self.check()?;
+        if self.content.is_some() && !self.frontmost() {
+            let app = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(
+                self.pid,
+            )
+            .ok_or(CHANGED)?;
+            if !app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty()) {
+                return Err(CHANGED);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn prepare_delivery(&mut self) -> Result<()> {
+        if self.content.is_none() {
+            return Ok(());
+        }
+        if !self.frontmost() {
+            return Err(CHANGED);
+        }
+        let next = Self::capture()?;
+        if !self.same_editor(&next)
+            || self.caret != next.caret
+            || Some(next.field.fingerprint()?) != self.content
+        {
+            return Err(CHANGED);
+        }
+        *self = next;
+        Ok(())
+    }
+
     pub fn check(&self) -> Result<()> {
-        if *self == Self::focused(matches!(self.write, Write::KeyOnly))? {
+        let current = if self.content.is_some() {
+            Self::resolve(self.pid, true, Some(self))?
+        } else {
+            Self::focused(matches!(self.write, Write::KeyOnly))?
+        };
+        if *self == current {
             Ok(())
         } else {
             Err(CHANGED)

@@ -218,20 +218,27 @@ impl State {
             String::new()
         };
     }
+    fn select_local_draft(&mut self) {
+        if matches!(self.phase, Phase::Idle | Phase::Draft(..) | Phase::Loading) {
+            self.background.local();
+        }
+    }
+    fn restored_draft(&mut self, target: Target) -> Phase {
+        self.previous_draft
+            .take()
+            .map_or(Phase::Idle, |body| Phase::Draft(target, body))
+    }
     fn stop_usb(&mut self) {
         if let Phase::Usb(target, _) = &self.phase {
             self.background.cancel();
-            self.phase = self
-                .previous_draft
-                .take()
-                .map_or(Phase::Idle, |body| Phase::Draft(target.clone(), body));
+            self.phase = self.restored_draft(target.clone());
         }
     }
     fn sync_grip(&mut self) -> bool {
         let external = self.background.external();
-        if (!external && (self.desktop.page != 0 || self.monitor))
+        if (!self.background.hidden && self.desktop.page == 1 && self.desktop.test)
             || self.background.suspended()
-            || (external && self.raw)
+            || (self.raw && (external || self.desktop.page != 0))
             || !matches!(self.phase, Phase::Idle | Phase::Draft(..))
             || self.attachment.is_some()
         {
@@ -290,7 +297,7 @@ impl State {
             Ok(monitor::Capture::Ready) => session.ready = true,
             Ok(monitor::Capture::Started) => {
                 session.active = true;
-                if self.background.external() {
+                if !self.raw && self.background.has_external_target() {
                     self.refresh_permission();
                     self.background.begin(self.desktop.language);
                 }
@@ -300,7 +307,7 @@ impl State {
                 let target = if let Phase::Draft(target, body) = std::mem::take(&mut self.phase) {
                     self.previous_draft = Some(body);
                     target
-                } else if self.background.external() {
+                } else if self.background.in_progress() {
                     Target::preview()
                 } else {
                     self.sessions
@@ -446,7 +453,6 @@ impl State {
             || matches!(self.phase, Phase::Idle | Phase::Loading)
             || lab && matches!(self.phase, Phase::Draft(..))
         {
-            self.standby = None;
             self.connect();
             self.monitor = !self.monitor || self.lab() != lab;
             self.desktop.page = if !self.monitor {
@@ -500,27 +506,29 @@ impl State {
                     self.message = "Versand unklar · OpenCode vor erneutem Senden prüfen".into();
                     Phase::Draft(target, body)
                 }
-                Phase::Transcribing(target) => self
-                    .previous_draft
-                    .take()
-                    .map_or(Phase::Idle, |body| Phase::Draft(target, body)),
+                Phase::Transcribing(target) => self.restored_draft(target),
                 Phase::Loading => Phase::Idle,
                 other => other,
             };
             return;
         }
         if let ResultEvent::Usb(done) = event {
-            self.finish_usb(done.output);
-            if done.debug_failed {
-                if !self.message.is_empty() {
-                    self.message.push('\n');
-                }
-                self.message
-                    .push_str("Debug-Datei unvollständig · Speicher prüfen");
+            if let Some(done) = self.background.defer_delivery(done) {
+                self.complete_usb(done);
             }
             return;
         }
         self.finish_job(event);
+    }
+    fn complete_usb(&mut self, done: audio::Completed) {
+        self.finish_usb(done.output);
+        if done.debug_failed {
+            if !self.message.is_empty() {
+                self.message.push('\n');
+            }
+            self.message
+                .push_str("Debug-Datei unvollständig · Speicher prüfen");
+        }
     }
     fn finish_usb(&mut self, output: audio::Output) {
         let Phase::Transcribing(target) = &self.phase else {
@@ -531,10 +539,7 @@ impl State {
         if self.background.in_progress() {
             self.background
                 .finish(output, &mut self.desktop, &mut self.message);
-            self.phase = self
-                .previous_draft
-                .take()
-                .map_or(Phase::Idle, |body| Phase::Draft(target.clone(), body));
+            self.phase = self.restored_draft(target.clone());
             self.sync_grip();
             return;
         }
@@ -656,6 +661,10 @@ impl State {
             self.desktop.menu = 0;
             return true;
         }
+        if key == "esc" && matches!(self.phase, Phase::Usb(..)) {
+            self.stop_usb();
+            return true;
+        }
         if matches!(self.desktop.page, 1 | 4 | 5) {
             if key == "esc" {
                 self.navigate(0);
@@ -679,10 +688,6 @@ impl State {
             || matches!(key, "d" | "esc") && matches!(self.phase, Phase::Draft(..))
         {
             self.standby = None;
-        }
-        if key == "esc" && matches!(self.phase, Phase::Usb(..)) {
-            self.stop_usb();
-            return true;
         }
         if matches!(key, "m" | "l") || (key == "esc" && self.monitor) {
             self.toggle_panel(key == "l" || key == "esc" && self.lab());

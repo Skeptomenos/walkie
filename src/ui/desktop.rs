@@ -714,18 +714,25 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
         .items_center()
         .w_full()
         .gap(7.)
-        .child(label(
-            if s.raw {
-                "RAW · WAV"
-            } else if draft.is_empty() {
-                lang.text("Letztes Transkript")
-            } else {
-                lang.text("Entwurf")
-            },
-            12.,
-            500.,
-            rgb(0xc3c6bc),
-        ))
+        .child(
+            label(
+                if s.raw {
+                    "RAW · WAV"
+                } else if s.background.has_external_target() && !recording {
+                    lang.text("In Walkie diktieren")
+                } else if draft.is_empty() {
+                    lang.text("Letztes Transkript")
+                } else {
+                    lang.text("Entwurf")
+                },
+                12.,
+                500.,
+                rgb(0xc3c6bc),
+            )
+            .role("button")
+            .cursor(rune::Cursor::Pointer)
+            .on_press(|s: &mut State| s.select_local_draft()),
+        )
         .child(space());
     if let Some(title) = destination.as_ref().filter(|_| !recording) {
         let short = if title.chars().count() > 26 {
@@ -782,6 +789,11 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
     };
     strip = strip.child(head).child(
         col()
+            .key("dictation-target")
+            .role("button")
+            .label(lang.text("In Walkie diktieren"))
+            .cursor(rune::Cursor::Pointer)
+            .on_press(|s: &mut State| s.select_local_draft())
             .w_full()
             .grow(1.)
             .min_h(0.)

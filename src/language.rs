@@ -78,6 +78,7 @@ impl Language {
             "Kurzer Impuls" => "Short pulse",
             "Muster" => "Pattern",
             "Vorschau" => "Preview",
+            "In Walkie diktieren" => "Dictate into Walkie",
             "Weiter" => "Resume",
             "Helligkeit" => "Brightness",
             "Tempo" => "Speed",

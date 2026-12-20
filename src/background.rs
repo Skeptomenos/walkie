@@ -16,6 +16,9 @@ const SHORTCUT: &str = "ctrl+alt+shift+r";
 pub(super) struct Background {
     #[cfg(not(test))]
     editor: focus::EditorWatch,
+    remembered: Option<Result<Field, &'static str>>,
+    using_memory: bool,
+    activation: Option<(Instant, audio::Completed)>,
     undo: Option<(Field, String)>,
     pub style: indicator::Style,
     indicator: Option<OverlayHandle<Indicator>>,
@@ -35,6 +38,24 @@ pub(super) struct Background {
 }
 
 impl Background {
+    // macOS completes activation on the main run loop. Keep the take frozen
+    // until the editor is frontmost or the bounded activation window expires.
+    pub fn defer_delivery(&mut self, done: audio::Completed) -> Option<audio::Completed> {
+        if self.using_memory
+            && matches!(&done.output,audio::Output::Transcript(Ok(text)) if !text.trim().is_empty())
+            && let Some(Ok(field)) = &self.destination
+            && !field.frontmost()
+        {
+            match field.activate() {
+                Ok(()) => {
+                    self.activation = Some((Instant::now() + Duration::from_millis(500), done));
+                    return None;
+                }
+                Err(reason) => self.destination = Some(Err(reason)),
+            }
+        }
+        Some(done)
+    }
     // A failed or uncertain write must never leave White pointing at an
     // earlier transcript. Both grip and Paste Last use the same receipt.
     fn insert_transcript(
@@ -43,8 +64,12 @@ impl Background {
         text: &str,
     ) -> Result<(), &'static str> {
         self.undo = None;
-        let field = destination?;
+        let mut field = destination?;
+        field.prepare_delivery()?;
         field.insert(text)?;
+        if self.using_memory {
+            self.remembered = Some(field.after_insert());
+        }
         self.undo = Some((field, text.to_owned()));
         Ok(())
     }
@@ -151,8 +176,31 @@ impl Background {
         }
     }
 
+    pub fn local(&mut self) {
+        self.remembered = None;
+        #[cfg(not(test))]
+        {
+            self.editor = Default::default();
+        }
+    }
+    pub fn has_external_target(&self) -> bool {
+        self.external() || self.remembered.is_some()
+    }
+    #[cfg(test)]
+    pub fn remember_fixture(&mut self) {
+        self.remembered = Some(Field::capture());
+    }
     pub fn begin(&mut self, lang: Language) {
-        self.destination = Some(Field::capture());
+        self.using_memory = !self.external();
+        self.destination = if self.using_memory {
+            self.remembered.as_ref().map(|saved| match saved {
+                Ok(field) => field.revalidate(),
+                Err(reason) => Err(*reason),
+            })
+        } else {
+            Some(Field::capture())
+        };
+        self.check_focus();
         self.next_check = None;
         self.show(lang, Mode::Recording);
     }
@@ -183,6 +231,7 @@ impl Background {
     }
 
     pub fn usb_error(&mut self, lang: Language, reason: &'static str) {
+        self.using_memory = false;
         if self.destination.take().is_some() {
             self.show(lang, Mode::Notice(reason));
             self.clear_at = Some(Instant::now() + Duration::from_secs(4));
@@ -190,6 +239,7 @@ impl Background {
     }
 
     pub fn cancel(&mut self) {
+        self.using_memory = false;
         if self.destination.take().is_some() {
             self.close_indicator();
         }
@@ -208,7 +258,9 @@ impl Background {
             audio::Output::Transcript(Ok(text)) if !text.trim().is_empty() => {
                 let text = text.trim();
                 desktop.last = text.to_owned();
-                match self.insert_transcript(destination, text) {
+                let result = self.insert_transcript(destination, text);
+                self.using_memory = false;
+                match result {
                     Ok(()) => {
                         desktop.lights.flash(4);
                         message.clear();
@@ -241,6 +293,7 @@ impl Background {
                 "Keine Sprache erkannt"
             }
         };
+        self.using_memory = false;
         self.show(desktop.language, Mode::Notice(status));
         self.clear_at = Some(Instant::now() + Duration::from_secs(3));
     }
@@ -275,6 +328,12 @@ pub(super) fn window_focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
     s.background.unfocused = !focused;
     if focused {
         s.background.invalidate();
+        #[cfg(not(test))]
+        if !s.background.suspended()
+            && let Some(field) = s.background.editor.handoff()
+        {
+            s.background.remembered = Some(field);
+        }
     }
     s.refresh_permission();
     s.sync_grip();
@@ -297,6 +356,7 @@ fn power(s: &mut State, event: rune::PowerEvent, tx: &mut rune::Tx) {
     if s.background.suspended() {
         crate::paste::poll(tx, true);
         s.background.undo = None;
+        s.background.local();
         s.background.invalidate();
         s.stop_usb();
     }
@@ -344,8 +404,23 @@ fn stop_shortcut(s: &mut State) {
 
 pub(super) fn poll(s: &mut State, tx: &mut rune::Tx) {
     crate::paste::poll(tx, false);
+    if let Some((deadline, _)) = &s.background.activation {
+        if Instant::now() < *deadline
+            && matches!(&s.background.destination,Some(Ok(f)) if !f.frontmost())
+        {
+            tx.wake_after(Duration::from_millis(16));
+        } else if let Some((_, done)) = s.background.activation.take() {
+            s.complete_usb(done);
+            tx.instant();
+        }
+    }
     #[cfg(not(test))]
-    if s.background.external() && s.standby.is_some() && !s.background.suspended() {
+    if s.background.external()
+        && s.background.permitted
+        && !s.raw
+        && !s.background.suspended()
+        && !s.background.in_progress()
+    {
         s.background.editor.warm();
     }
     stop_shortcut(s);

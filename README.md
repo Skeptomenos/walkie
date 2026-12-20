@@ -4,7 +4,7 @@
 
 Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). Squeeze the EP-2350 grip, speak, then release to insert text at the cursor in a supported editor. [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. Audio and controls travel over one USB-C cable.
 
-**Preview 0.2.2.** Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session before speaking and keep the Microphone tab focused. Live session delivery and the global shortcut still need testing.
+**Preview 0.2.2.** Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session and click the transcript area on the Microphone tab before speaking. Live session delivery and the global shortcut still need testing.
 
 <p align="center">
   <img src="docs/images/idle.png" width="46%" alt="Walkie in local mode, showing the FX-MIC and three controls">
@@ -19,6 +19,8 @@ Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anom
 **Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.2), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
 ### Background dictation
+
+**Development build:** Grip dictation works across all six Walkie tabs in Text mode. When Walkie gains focus it remembers the last supported editor and caret observed through macOS Accessibility. Changing tabs or settings keeps that destination. After transcription, Walkie brings the editor forward and checks the window, field, cursor and a temporary in-memory fingerprint of the text before inserting. If validation fails, check **Microphone → Background draft**. Click the transcript area to append locally instead. The Control Center test field isolates gestures and pauses grip dictation. RAW remains local to Microphone.
 
 1. Connect the EP-2350 by USB-C and start Hex. Choose **Text** in Walkie.
 2. In **Settings → Background dictation**, click **Allow …** and enable Walkie under **System Settings → Privacy & Security → Accessibility**. This gives Walkie permission to insert text in other apps.
@@ -41,7 +43,7 @@ If Walkie detects a change, lacks permission or cannot confirm insertion, open *
 
 Go to **Einstellungen → Sprache** to switch between **Deutsch** (default) and **English**. Walkie remembers the interface language on this Mac. The setting leaves the Hex transcription language unchanged.
 
-**Microphone** keeps the digital twin visible above the draft. Click a cover to slide it off or back on. **Mode** selects Text or RAW and toggles Debug. **Settings** also controls the one-take RAM buffer. **Sensors** shows grip, motion, and key events. Return to Microphone for USB dictation.
+**Microphone** keeps the digital twin visible above the draft. Click a cover to slide it off or back on. **Mode** selects Text or RAW and toggles Debug. **Settings** also controls the one-take RAM buffer. **Sensors** shows grip, motion, and key events.
 
 In **Control Center**, choose a profile and gesture. Drag an action onto one of the three highlighted side buttons, or click the action and then the button. The grip stays assigned to recording. Profiles are stored in `~/Library/Application Support/Walkie/controls-v1.json`. Existing custom mappings are preserved. **Test** simulates button gestures. Turn it off before using the buttons in another app.
 
@@ -112,7 +114,7 @@ Recording and sending are disabled in this view. The hardware’s own effects an
 
 The orange bars below the microphone show the last 1.8 seconds of USB peak levels while recording. The number shows the highest peak over roughly 200 ms. White bars and **CLIP** indicate overload. The same strip stays visible while you append to a draft.
 
-When Walkie has focus on the Microphone tab, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. Other tabs pause grip dictation while Walkie has focus. Space still uses Hex's regular input.
+After USB setup, squeeze past 30%, speak, and release fully. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. Space still uses Hex's regular input.
 
 USB takes have no fixed duration. Audio stays in RAM until Stop (about 405 MB per hour before optional lab and debug copies). Available memory limits recording time. Long takes are split for Hex near quiet passages without dropping samples. Transcription starts after Stop. USB inactivity and per-request Hex timeouts still guard against stalled devices or services. Exports exceeding the RIFF size field use RF64.
 

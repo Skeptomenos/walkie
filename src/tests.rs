@@ -3,6 +3,7 @@ use super::*;
 // Each test worker owns its simulated text field. No Accessibility, clipboard,
 // microphone or external application is touched by these tests.
 thread_local! {
+    static WAITING_FOR_EDITOR:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
     static FIELD: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static INSERTIONS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static MISSING_RECEIPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -10,6 +11,22 @@ thread_local! {
 }
 pub(super) struct Field(u32);
 impl Field {
+    pub fn frontmost(&self) -> bool {
+        !WAITING_FOR_EDITOR.get()
+    }
+    pub fn activate(&self) -> Result<(), &'static str> {
+        self.check()
+    }
+    pub fn prepare_delivery(&mut self) -> Result<(), &'static str> {
+        self.check()
+    }
+    pub fn after_insert(&self) -> Result<Self, &'static str> {
+        self.check()?;
+        Self::capture()
+    }
+    pub fn revalidate(&self) -> Result<Self, &'static str> {
+        self.after_insert()
+    }
     pub fn button_target() -> Result<Self, &'static str> {
         Self::capture()
     }
@@ -316,6 +333,122 @@ fn visible_but_unfocused_walkie_inserts_into_the_other_app() {
     finish(&mut s);
     assert_eq!(INSERTIONS.take(), ["USB Test"]);
     assert!(matches!(s.phase, Phase::Draft(_,ref text) if text == "Earlier"));
+}
+
+#[test]
+fn navigation_keeps_the_reader_armed_except_in_the_test_field() {
+    let mut s = State::default();
+    let (_tx, events) = mpsc::channel();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    s.standby = Some(UsbSession {
+        events,
+        cancel: cancel.clone(),
+        ready: true,
+        active: false,
+    });
+    for tab in [5, 2, 3, 4, 0, 1] {
+        s.navigate(tab);
+        s.sync_grip();
+        assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    s.desktop.test = true;
+    s.sync_grip();
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
+fn remembered_field_survives_all_tabs_without_moving_an_agent_draft() {
+    FIELD.set(Some(17));
+    let mut s = State {
+        phase: Phase::Draft(Target::preview(), "locked".into()),
+        ..Default::default()
+    };
+    s.background.remember_fixture();
+    for tab in [5, 1, 2, 3, 4, 0] {
+        s.navigate(tab);
+        let tx = start_take(&mut s);
+        release_grip(&mut s, tx);
+        finish(&mut s);
+        assert_eq!(INSERTIONS.take(), ["USB Test"]);
+        assert!(matches!(&s.phase,Phase::Draft(_,body) if body=="locked"));
+    }
+    s.background.local();
+    s.navigate(5);
+    let tx = start_take(&mut s);
+    release_grip(&mut s, tx);
+    finish(&mut s);
+    assert!(matches!(&s.phase,Phase::Draft(_,body) if body=="locked USB Test"));
+    assert!(INSERTIONS.take().is_empty());
+}
+
+#[test]
+fn remembered_destination_cannot_follow_a_changed_field() {
+    for change in 0..3 {
+        let mut s = State::default();
+        FIELD.set(Some(1));
+        s.background.remember_fixture();
+        if change == 0 {
+            FIELD.set(None);
+        }
+        let tx = start_take(&mut s);
+        if change == 1 {
+            FIELD.set(Some(2));
+        }
+        release_grip(&mut s, tx);
+        if change == 2 {
+            FIELD.set(Some(2));
+        }
+        finish(&mut s);
+        assert_eq!(s.background.recovery, "USB Test");
+        assert!(INSERTIONS.take().is_empty());
+    }
+}
+
+#[test]
+fn activation_defers_the_write_and_rechecks_before_inserting() {
+    for changed in [false, true] {
+        let mut s = State::default();
+        FIELD.set(Some(7));
+        s.background.remember_fixture();
+        let tx = start_take(&mut s);
+        release_grip(&mut s, tx);
+        WAITING_FOR_EDITOR.set(true);
+        finish(&mut s);
+        assert!(INSERTIONS.take().is_empty());
+        assert!(matches!(s.phase, Phase::Transcribing(_)));
+        WAITING_FOR_EDITOR.set(false);
+        if changed {
+            FIELD.set(Some(9));
+        }
+        background::poll(&mut s, &mut rune::Tx::default());
+        background::poll(&mut s, &mut rune::Tx::default());
+        if changed {
+            assert!(INSERTIONS.take().is_empty());
+            assert_eq!(s.background.recovery, "USB Test");
+        } else {
+            assert_eq!(INSERTIONS.take(), ["USB Test"]);
+        }
+    }
+}
+
+#[test]
+fn clicking_the_transcript_selects_local_dictation() {
+    FIELD.set(Some(17));
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.state.background.remember_fixture();
+    rt.frame(0.);
+    rt.pointer_down(240., 510.);
+    rt.pointer_up(240., 510.);
+    rt.frame(0.05);
+    assert!(!rt.state.background.has_external_target());
 }
 
 #[test]

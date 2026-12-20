@@ -220,12 +220,11 @@ impl State {
         if n == self.desktop.page {
             return;
         }
-        self.standby = None;
         if self.monitor {
             self.toggle_panel(self.lab())
         }
         if matches!(n, 2 | 3) {
-            // Both diagnostic views read sensors only. Keep the existing draft intact.
+            // The armed reader also supplies the diagnostics between takes.
             self.connect();
             self.monitor = true;
             if let Some(panel) = self.sensors.as_mut() {
@@ -433,7 +432,6 @@ impl State {
         if self.background.suspended()
             || twin.is_none()
             || !matches!(self.phase, Phase::Idle | Phase::Draft(..) | Phase::Usb(..))
-            || (!test && !external && d.page != 0)
         {
             d.scope = None;
             d.targets = Default::default();
@@ -491,6 +489,8 @@ impl State {
                 if !already_latched {
                     self.toggle_continuous();
                 }
+            } else if !external && self.desktop.page != 0 && !(action == 5 && recording) {
+                continue;
             } else if matches!(action, 9 | 10) {
                 self.profile((self.desktop.profile + if action == 9 { 1 } else { 4 }) % 5);
             } else if action == 5 && recording {

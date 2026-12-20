@@ -20,6 +20,7 @@ pub(crate) enum Capture {
     Finished(Result<crate::audio::Take>),
 }
 pub(super) struct Request {
+    lab: Arc<AtomicBool>,
     debug: bool,
     events: mpsc::Sender<Capture>,
     cancel: Arc<AtomicBool>,
@@ -40,6 +41,7 @@ impl Panel {
         let (events, rx) = mpsc::channel();
         self.requests
             .send(Request {
+                lab: self.lab.clone(),
                 events,
                 cancel,
                 debug,
@@ -384,7 +386,7 @@ pub(super) fn run(
             if job.cancel.load(Ordering::Relaxed) {
                 break Err("Abgebrochen");
             }
-            let sample = match port.read_sample(false) {
+            let sample = match port.read_sample(job.lab.load(Ordering::Relaxed)) {
                 Ok(s) => s,
                 Err(e) => break Err(e),
             };
