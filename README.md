@@ -96,7 +96,7 @@ Use **A / S / D**. Older screenshots show **O / W / G** respectively.
 - **D · Send** — submit the reviewed draft to the selected session. Check the project and title first.
 - **Esc · Discard** — close the picker or discard a draft.
 
-The indicator opens to the left of the camera notch when space permits, otherwise below the menu bar. Choose **Dot matrix**, **Audio Lab** or **Red wave** in **Settings → Recording indicator**. All three show the USB input level. Five traveling lights indicate transcription. A small switch then fades out: green on the right for confirmed insertion, ivory in the center for a posted shortcut without confirmation, orange on the left for an error. Check History for details before retrying. Reduce Motion skips the traveling pulse and switch movement.
+The indicator opens to the left of the camera notch when space permits, otherwise below the menu bar. Choose **Dot matrix**, **Audio Lab** or **Red wave** in **Settings → Recording indicator**. A pale pulse scans the last USB waveform toward the left during transcription. The same display briefly lights up at the left edge: green for confirmed insertion, ivory for a posted shortcut without confirmation, orange for an error. Dot matrix draws a small check mark on success. Check History before retrying. Reduce Motion keeps the pulse still and shows the check immediately.
 
 Away from the window, try holding **Control + Option + Shift + R**. This shortcut shows the recording light without USB levels. Return to Walkie to review the draft. If you recorded locally, discard it and select a session before recording again.
 

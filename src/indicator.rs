@@ -246,26 +246,46 @@ pub fn states(reduced: bool) -> El {
         .center()
         .gap(10.)
         .fill(rgb(0xd5d6d3));
-    for (mode, age) in [
-        (Mode::Recording, 0.),
-        (Mode::Processing, 0.42),
-        (Mode::Inserted, 0.25),
-        (Mode::Posted, 0.25),
-        (Mode::Notice("Keine Sprache erkannt"), 0.25),
+    let title = |name: &str| crate::label(name, 15., 600., rgb(0x171816));
+    let mut headings = row().child(col().w(232.));
+    for style in [Style::Matrix, Style::Lab, Style::Wave] {
+        headings = headings.child(col().w(SIZE.0).center().child(title(style.name())));
+    }
+    sheet = sheet.child(headings);
+    for (name, mode, age, silent) in [
+        ("Aufnahme · Stille", Mode::Recording, 0., true),
+        ("Aufnahme · Sprache", Mode::Recording, 0., false),
+        ("Transkription läuft", Mode::Processing, 0.42, false),
+        ("Einfügen bestätigt", Mode::Inserted, 0.25, false),
+        ("⌘V ausgelöst · unbestätigt", Mode::Posted, 0.25, false),
+        (
+            "Fehler · Verlauf prüfen",
+            Mode::Notice("Keine Sprache erkannt"),
+            0.25,
+            false,
+        ),
     ] {
-        let mut s = Indicator {
-            open: 1.,
-            mode,
-            age,
-            ..Default::default()
-        };
-        if mode == Mode::Recording {
+        let mut line = row().items_center().child(title(name).w(232.));
+        for style in [Style::Matrix, Style::Lab, Style::Wave] {
+            let mut s = Indicator {
+                style,
+                open: 1.,
+                mode: Mode::Recording,
+                ..Default::default()
+            };
             for i in 0..32 {
-                s.peak(if i % 10 < 6 { 5600 } else { 10 });
+                s.peak(if silent {
+                    0
+                } else {
+                    (8. + (1. + (i as f32 * 0.68).cos()).powi(3) * 720.) as u16
+                });
                 s.advance(0.034);
             }
+            s.mode = mode;
+            s.age = age;
+            line = line.child(display(&s, reduced));
         }
-        sheet = sheet.child(display(&s, reduced));
+        sheet = sheet.child(line);
     }
     sheet
 }
@@ -292,13 +312,14 @@ fn wave(s: &Indicator, p: f32, reduced: bool, message: &str) -> El {
         } else {
             (24. * lab_level(sample)).max(3.)
         };
+        let (height, color) = s.bar(31 - i, height, red, reduced);
         let h = height * reveal;
         plot = plot.child(
             col()
                 .absolute(right - 3. - i as f32 * 4., (SIZE.1 - h) / 2.)
                 .size(3., h)
                 .radius(0.75)
-                .fill(red),
+                .fill(color),
         );
     }
     plot
@@ -309,82 +330,86 @@ fn ease(t: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-// Keep the notch-side edge fixed as the instrument folds down to a switch.
-fn signal(s: &Indicator, reduced: bool, message: &str) -> El {
-    let processing = s.mode == Mode::Processing;
-    let t = if reduced { 1. } else { ease(s.age / 0.18) };
-    let from = if processing { s.style.width() } else { 62. };
-    let width = from + ((if processing { 62. } else { 32. }) - from) * t;
-    let x = if s.docked {
-        SIZE.0 - width
-    } else {
-        (SIZE.0 - width) * 0.5
-    };
-    let h = if processing { 22. } else { 22. - 4. * t };
-    let mut face = row()
-        .absolute(x, (SIZE.1 - h) * 0.5)
-        .size(width, h)
-        .radius(h / 2.)
-        .fill(rgb(0x171816))
-        .label(s.lang.text(message));
-    let ivory = rgb(0xfff8e6);
-    if processing {
-        // A white pulse crosses five fixed LED positions. No implied progress.
-        for i in 0..5 {
-            let offset = i as f32 - 2.;
-            let energy = if reduced {
-                if i == 2 { 1. } else { 0.25 }
-            } else {
-                (1. - (offset - 2.4 * (s.age * 5. - 1.57).sin()).abs() / 1.75).max(0.)
-            };
-            let height = 4. + 8. * energy;
-            face = face.child(
-                col()
-                    .absolute(
-                        width * 0.5 + offset * (width - 22.) / 5. - 2.,
-                        (h - height) * 0.5,
-                    )
-                    .size(4., height)
-                    .radius(2.)
-                    .fill(mix(rgb(0x777871), ivory, energy)),
-            );
+impl Indicator {
+    fn lamp(&self) -> Color {
+        match self.mode {
+            Mode::Inserted => rgb(0x49df89),
+            Mode::Processing | Mode::Posted | Mode::Closing => rgb(0xfff8e6),
+            _ => rgb(0xff5d19),
         }
-    } else {
-        let on = s.mode == Mode::Inserted;
-        let posted = s.mode == Mode::Posted;
-        let slide = if reduced {
-            1.
-        } else {
-            ease((s.age - 0.045) / 0.16)
-        };
-        let colour = if on {
-            mix(rgb(0x474942), rgb(0x48df86), slide)
-        } else if posted {
-            ivory
-        } else {
-            rgb(0xff722d)
-        };
-        let track = col()
-            .absolute(3., (h - 12.) / 2.)
-            .size(width - 6., 12.)
-            .radius(6.)
-            .fill(colour);
-        let stop = if on {
-            1.
-        } else if posted {
+    }
+
+    // Scan the last syllable toward the lamp. The scan repeats; it isn't
+    // an estimate of how much work Hex has left.
+    fn scan(&self, x: f32, reduced: bool) -> f32 {
+        let head = if reduced {
             0.5
         } else {
-            0.
+            1.12 - (self.age / 0.82).fract() * 1.24
         };
-        face = face.child(track).child(
-            col()
-                .absolute(5. + (width - 18.) * slide * stop, (h - 8.) / 2.)
-                .size(8., 8.)
-                .radius(4.)
-                .fill(rgb(0x171816)),
-        );
+        ease(1. - (x - head).abs() / 0.14)
     }
-    row().size(SIZE.0, SIZE.1).child(face)
+
+    fn bar(&self, i: usize, height: f32, color: Color, reduced: bool) -> (f32, Color) {
+        match self.mode {
+            Mode::Processing => {
+                let light = self.scan(i as f32 / 31., reduced);
+                (
+                    2. + height * 0.25 + light * 11.,
+                    mix(color, self.lamp(), light),
+                )
+            }
+            Mode::Inserted | Mode::Posted | Mode::Notice(_) => {
+                let shape = match self.mode {
+                    Mode::Inserted => [5., 9., 14., 9., 5.],
+                    Mode::Posted => [5., 5., 0., 5., 5.],
+                    _ => [12., 12., 0., 12., 12.],
+                };
+                let h = shape.get(i).copied().unwrap_or_default();
+                if h > 0. {
+                    (h, self.lamp())
+                } else {
+                    (2., rgb(0x72746e))
+                }
+            }
+            _ => (height, color),
+        }
+    }
+
+    fn pixel(&self, column: i32, line: i32, reduced: bool) -> Option<Color> {
+        let off = rgb(0x353632);
+        let i = column + COLUMNS / 2;
+        if self.mode == Mode::Processing {
+            let x = i as f32 / (COLUMNS - 1) as f32;
+            let light = self.scan(x, reduced);
+            let level = lab_level(self.peaks[(x * 31.).round() as usize]);
+            let height = (level * 2. + light * 2.5).round() as i32;
+            let strength = if line.abs() <= height {
+                0.32 + 0.68 * light
+            } else {
+                0.
+            };
+            return Some(mix(off, mix(rgb(0xff5d19), self.lamp(), light), strength));
+        }
+        let lit = match self.mode {
+            Mode::Inserted => {
+                let y = if i <= 4 { i - 2 } else { 6 - i };
+                (1..=9).contains(&i)
+                    && (line == y || line == y + 1)
+                    && (reduced || self.age * 75. >= i as f32)
+            }
+            Mode::Posted => matches!(i, 2 | 5 | 8) && line == 0,
+            Mode::Notice(_) => matches!(i, 4 | 5) && matches!(line, -3..=0 | 2),
+            _ => return None,
+        };
+        Some(if lit {
+            self.lamp()
+        } else if line == 0 && i >= 12 {
+            rgb(0x545650)
+        } else {
+            off
+        })
+    }
 }
 
 pub fn display(s: &Indicator, reduced: bool) -> El {
@@ -404,27 +429,26 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
     let lamp = |color| col().size(9., 9.).radius(4.5).fill(color);
     let message = match s.mode {
         Mode::Off => return root,
-        Mode::Notice(key) => return signal(s, reduced, key),
-        Mode::Inserted => return signal(s, reduced, "Transkript eingefügt"),
-        Mode::Posted => return signal(s, reduced, "⌘V ausgelöst"),
-        Mode::Processing => return signal(s, reduced, "Walkie · Hex …"),
+        Mode::Notice(key) => key,
+        Mode::Inserted => "Transkript eingefügt",
+        Mode::Posted => "⌘V ausgelöst",
+        Mode::Processing => "Walkie · Hex …",
         Mode::Recording => "Walkie · Aufnahme",
         Mode::Closing => "Walkie · Hex …",
     };
-    let p = if reduced { 1. } else { s.open };
+    let p = if reduced || !matches!(s.mode, Mode::Recording | Mode::Closing) {
+        1.
+    } else {
+        s.open
+    };
     if s.style == Style::Wave {
         return wave(s, p, reduced, message);
     }
     let full = s.style.width();
     let width = 32. + (full - 32.) * (p * p * (3. - 2. * p));
-    let mut panel = face(width).label(s.lang.text(message)).child(
-        lamp(if s.mode == Mode::Recording {
-            orange
-        } else {
-            ivory
-        })
-        .absolute(10.5, 8.5),
-    );
+    let mut panel = face(width)
+        .label(s.lang.text(message))
+        .child(lamp(s.lamp()).absolute(10.5, 8.5));
     if width > 40. {
         panel = panel.child(col().absolute(24., 4.).size(1., 18.).fill(rgb(0x484944)));
     }
@@ -443,6 +467,7 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
             } else {
                 rgb(0x71736d)
             };
+            let (h, color) = s.bar(i, h, color, reduced);
             panel = panel.child(col().absolute(x, 13. - h / 2.).size(2.8, h).fill(color));
         }
         return root.child(case(width).child(panel));
@@ -462,7 +487,9 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
             let amber = energy(b);
             let strength = (0.38 + 0.62 * (a - b).abs().min(1.)) * (1. - 0.68 * x.powi(6));
             let tint = mix(orange, ivory, white / (white + amber + 0.001));
-            let color = mix(off, tint, white.max(amber) * strength);
+            let color = s
+                .pixel(column, line, reduced)
+                .unwrap_or_else(|| mix(off, tint, white.max(amber) * strength));
             panel = panel.child(
                 col()
                     .absolute(28. + half + offset - 1., 12. + line as f32 * 2.5)
@@ -478,6 +505,28 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_moves_toward_the_lamp_and_the_check_draws_at_the_front() {
+        let mut s = Indicator {
+            mode: Mode::Processing,
+            age: 0.41,
+            ..Default::default()
+        };
+        assert!(s.scan(0.5, false) > 0.99);
+        s.age = 0.61;
+        assert!(s.scan(0.2, false) > s.scan(0.5, false));
+        assert!(s.scan(0.5, true) > 0.99);
+        s.mode = Mode::Inserted;
+        s.age = 0.;
+        let green = |color: Color| color.g > color.r * 1.5;
+        assert!(!green(s.pixel(-12, -3, false).unwrap()));
+        assert!(green(s.pixel(-12, -3, true).unwrap()));
+        s.age = 0.15;
+        assert!(green(s.pixel(-12, -3, false).unwrap()));
+        assert!(green(s.bar(2, 0., rgb(0), false).1));
+        assert!(!green(s.bar(31, 0., rgb(0), false).1));
+    }
 
     #[test]
     fn terminal_signals_settle_and_new_takes_reset_their_clock() {
