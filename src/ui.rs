@@ -16,28 +16,55 @@ pub(super) fn label(value: &str, size: f32, weight: f32, color: Color) -> El {
 }
 
 const MIC_RADIUS: f32 = 1.5;
+fn hold_mic(s: &mut State, down: bool, tx: &mut rune::Tx) {
+    if down && matches!(s.phase, Phase::Idle) && !s.background.active && !s.pressed(" ") {
+        s.tap(" ");
+        if matches!(s.phase, Phase::Recording(..)) {
+            s.mouse_key = Some(" ")
+        }
+    } else if !down && s.mouse_key == Some(" ") {
+        s.mouse_key = None;
+        s.release();
+    }
+    tx.instant();
+}
 
-fn microphone(twin: monitor::Twin, orange: Color, [top, bottom]: [bool; 2]) -> El {
+fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [bool; 2]) -> El {
     let part =
         |x, y, w, h, radius, color| col().absolute(x, y).size(w, h).radius(radius).fill(color);
+    let control = s.desktop.page == 1;
     let shell = rgb(0xece8e4);
     let metal = rgb(0x89898b);
-    let mut mic = col().size(102., 121.).label("EP–2350 FX–MIC").child(
-        part(8. + 6. * twin.grip, 18., 25., 70., 2., orange).rotate(-0.28 + 0.24 * twin.grip),
-    );
+    let grip =
+        part(8. + 6. * twin.grip, 18., 25., 70., 2., orange).rotate(-0.28 + 0.24 * twin.grip);
+    let mut mic = col()
+        .size(102., 121.)
+        .label("EP–2350 FX–MIC")
+        .child(if control {
+            grip
+        } else {
+            grip.role("button")
+                .label("Griff")
+                .help("Halten · Hex-Standardmikrofon")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(|_: &mut State| {})
+                .on_pressing_change(hold_mic)
+        });
     for ((y, color), pressed) in [(14., orange), (42., shell), (89., metal)]
         .into_iter()
         .zip(twin.buttons)
     {
         mic = mic.child(
-            part(if pressed { 87. } else { 92. }, y, 9., 11., 1.6, color).child(part(
-                2.,
-                1.,
-                6.,
-                1.,
-                0.5,
-                Color::WHITE.alpha(0.35),
-            )),
+            part(
+                if pressed { 87. } else { 92. },
+                y,
+                9.,
+                11.,
+                1.6,
+                if y == 42. { rgb(0x454642) } else { color },
+            )
+            .child(part(0.55, 0.55, 7.9, 9.9, 1., color))
+            .child(part(2., 1., 6., 1., 0.5, Color::WHITE.alpha(0.35))),
         );
     }
     let mut front = part(17., 0., 77., 121., MIC_RADIUS, rgb(0xd0cbc1));
@@ -108,6 +135,9 @@ fn microphone(twin: monitor::Twin, orange: Color, [top, bottom]: [bool; 2]) -> E
         );
     }
     let cover = |el: El, i: usize, name: &'static str| {
+        if control {
+            return el;
+        }
         el.key(["grille", "lid"][i])
             .role("button")
             .label(name)
@@ -116,7 +146,7 @@ fn microphone(twin: monitor::Twin, orange: Color, [top, bottom]: [bool; 2]) -> E
             .on_press(move |s: &mut State| s.covers_off[i] = !s.covers_off[i])
     };
     let mut lid = part(
-        if bottom { 108. } else { 0. },
+        if bottom { 115. } else { 0. },
         66.,
         77.,
         55.,
@@ -217,7 +247,56 @@ fn microphone(twin: monitor::Twin, orange: Color, [top, bottom]: [bool; 2]) -> E
                 ));
         }
     }
-    mic.child(front).child(
+    mic = mic.child(front);
+    for (i, key) in s.desktop.keys().into_iter().enumerate() {
+        let y = [19.5, 47.5, 94.5][i];
+        let button = if control {
+            row()
+                .absolute(94., y - 10.)
+                .size(119., 20.)
+                .items_center()
+                .gap(4.)
+                .child(col().w(5.))
+                .child(
+                    col()
+                        .size(17., 17.)
+                        .center()
+                        .fill(rgb([0xff6020, 0xffffff, 0x939597][i]))
+                        .child(rune::icon(action_icon(key), 12.).color(ink())),
+                )
+                .child(label(controls::ACTIONS[key], 9., 500., ink()))
+        } else {
+            row()
+                .absolute(94., y - 9.)
+                .size(30., 18.)
+                .items_center()
+                .child(col().w(11.))
+                .child(rune::icon(action_icon(key), 12.).color(ink()))
+        };
+        mic = mic.child(
+            button
+                .key(format!("binding-{i}"))
+                .role("button")
+                .label(controls::ACTIONS[key])
+                .help(controls::ACTIONS[key])
+                .cursor(rune::Cursor::Pointer)
+                .on_pressing_change(move |s: &mut State, down, tx| {
+                    let key = ["a", "s", "d"][i];
+                    if down {
+                        s.mouse_key = Some(key)
+                    } else if s.mouse_key == Some(key) {
+                        s.mouse_key = None
+                    }
+                    tx.instant();
+                })
+                .on_payload_drop_as(move |s: &mut State, a: &usize, _, _| s.assign(i, *a))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.action(i, tx)),
+        );
+    }
+    if control {
+        return mic;
+    }
+    mic.child(
         col()
             .absolute(-25., if top { 78. } else { 13. })
             .size(26., 26.)
@@ -227,27 +306,9 @@ fn microphone(twin: monitor::Twin, orange: Color, [top, bottom]: [bool; 2]) -> E
             .label("Hex-Diktat")
             .help("Halten · Hex-Standardmikrofon. Für USB den echten Griff drücken.")
             .cursor(rune::Cursor::Pointer)
-            .on_pressing_change(|s: &mut State, down, tx| {
-                if down && matches!(s.phase, Phase::Idle) && !s.background.active && !s.pressed(" ")
-                {
-                    let event = KeyEvent {
-                        key: Key::Text(" ".into()),
-                        mods: Default::default(),
-                    };
-                    s.down(&event);
-                    s.held.retain(|k| k != &event.key);
-                    s.mouse_key = Some(" ");
-                } else if !down && s.mouse_key == Some(" ") {
-                    s.mouse_key = None;
-                    s.release();
-                }
-                tx.instant();
-            })
-            .child(rune::icon(MICROPHONE, 18.).color(if twin.grip > 0.3 {
-                orange
-            } else {
-                rgb(0xe8e7e2)
-            })),
+            .on_press(|_: &mut State| {})
+            .on_pressing_change(hold_mic)
+            .child(rune::icon(MICROPHONE, 13.).color(if twin.grip > 0.3 { orange } else { ink() })),
     )
 }
 
@@ -256,13 +317,6 @@ macro_rules! symbol {
         &rune::Icon { name:$name, view:24., body:concat!(r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d=""#, $path, r#""/>"#) }
     };
 }
-const REFRESH: &rune::Icon = symbol!("walkie-refresh", "M20 5V11H14 M20 11A8 8 0 1 0 19 16");
-const SESSIONS: &rune::Icon = symbol!(
-    "walkie-sessions",
-    "M3 8L12 3L21 8L12 13Z M3 12L12 17L21 12 M3 16L12 21L21 16"
-);
-const SEND: &rune::Icon = symbol!("walkie-send", "M3 4L21 12L3 20L6 12Z M6 12H20");
-const SPACE: &rune::Icon = symbol!("walkie-space", "M2 9V15H22V9");
 const MICROPHONE: &rune::Icon = symbol!(
     "walkie-mic",
     "M9 5A3 3 0 0 1 15 5V12A3 3 0 0 1 9 12Z M5 10V12A7 7 0 0 0 19 12V10 M12 19V22 M9 22H15"
@@ -292,11 +346,12 @@ fn battery_control(s: &State, muted: Color) -> El {
         .fill(color);
     if let Some(count) = bars {
         for i in 0..4 {
-            body = body.child(col().grow(1.).h(9.).fill(if i < count {
-                color
-            } else {
-                rgb(0x242522)
-            }));
+            body = body.child(
+                col()
+                    .grow(1.)
+                    .h(9.)
+                    .fill(if i < count { color } else { paper() }),
+            );
         }
     } else {
         body = body.child(
@@ -304,7 +359,7 @@ fn battery_control(s: &State, muted: Color) -> El {
                 .grow(1.)
                 .h(9.)
                 .center()
-                .fill(rgb(0x242522))
+                .fill(paper())
                 .child(label("?", 9., 600., color)),
         );
     }
@@ -376,17 +431,6 @@ fn battery_options(s: &State, muted: Color) -> El {
     }
     options
 }
-const SENSORS: &rune::Icon = symbol!("walkie-monitor", "M2 12H6L9 4L14 20L17 12H22");
-const LEVELS: &rune::Icon = symbol!(
-    "walkie-levels",
-    "M4 10V14 M8 6V18 M12 2V22 M16 7V17 M20 10V14"
-);
-const LOCAL: &rune::Icon = symbol!("walkie-local", "M4 5H20V16H4Z M2 19H22");
-const TRASH: &rune::Icon = symbol!(
-    "walkie-trash",
-    "M4 6H20 M9 6V3H15V6 M6 6L7 21H17L18 6 M10 10V17 M14 10V17"
-);
-
 pub(super) fn key_surface(face: Color, edge: Color, pressed: bool, content: El) -> El {
     let strip = |x, y, w, h, color| col().absolute(x, y).size(w, h).fill(color);
     let shade = rgb(0x151514);
@@ -421,57 +465,6 @@ pub(super) fn key_surface(face: Color, edge: Color, pressed: bool, content: El) 
             .child(strip(0., 36., 56., 5., edge).radius(MIC_RADIUS))
             .child(cap),
     )
-}
-
-fn keycap(s: &State, key: &'static str, name: &'static str, face: Color, edge: Color) -> El {
-    let pressed = s.pressed(key);
-    let ink = rgb(0x181916);
-    let (symbol, enabled) = match key {
-        "a" => (REFRESH, matches!(s.phase, Phase::Idle)),
-        "s" => (
-            SESSIONS,
-            matches!(s.phase, Phase::Idle) && !s.sessions.is_empty(),
-        ),
-        _ => (
-            SEND,
-            matches!(s.phase, Phase::Draft(..)) && !s.sessions.is_empty(),
-        ),
-    };
-    let color = if key == "d" { Color::WHITE } else { ink };
-    let icon = rune::icon(symbol, 20.).color(if enabled { color } else { color.alpha(0.42) });
-    col()
-        .items_center()
-        .grow(1.)
-        .gap(8.)
-        .key(key)
-        .role("button")
-        .label(name)
-        .help(if key != "a" && s.sessions.is_empty() {
-            "Keine Session · A aktualisiert die Liste"
-        } else {
-            name
-        })
-        .cursor(rune::Cursor::Pointer)
-        .on_pressing_change(move |s: &mut State, down, tx| {
-            if down {
-                s.mouse_key = Some(key);
-            } else if s.mouse_key == Some(key) {
-                s.mouse_key = None;
-            }
-            tx.instant();
-        })
-        .on_press(move |s: &mut State| {
-            let event = KeyEvent {
-                key: Key::Text(key.into()),
-                mods: Default::default(),
-            };
-            if !s.held.contains(&event.key) {
-                s.down(&event);
-                s.held.retain(|k| k != &event.key);
-            }
-        })
-        .child(key_surface(face, edge, pressed, icon))
-        .child(label(&key.to_uppercase(), 12., 600., ink))
 }
 
 fn waveform(s: &State, orange: Color) -> El {
@@ -522,46 +515,13 @@ fn waveform(s: &State, orange: Color) -> El {
         )
 }
 
-fn lab_controls(lab: &crate::Lab) -> El {
-    let mut keys = row().w_full().gap(10.);
-    for (key, name, caption) in [
-        (
-            "p",
-            if lab.enabled { "RAM an" } else { "RAM aus" },
-            "P · Puffer",
-        ),
-        ("v", "A / B", "V · Vergleich"),
-        ("w", "WAV", "W · Sichern"),
-    ] {
-        let enabled = key == "p" || lab.clip.is_some() && lab.pending.is_none();
-        let active = key == "p" && lab.enabled;
-        let ink = rgb(0x191a18);
-        keys = keys.child(
-            col()
-                .grow(1.)
-                .items_center()
-                .gap(8.)
-                .role("button")
-                .label(caption)
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut State| s.lab_action(key))
-                .child(key_surface(
-                    if active { rgb(0xff6020) } else { rgb(0xfaf9f5) },
-                    if active { rgb(0xb54112) } else { rgb(0xa6a59f) },
-                    false,
-                    label(name, 14., 650., ink.alpha(if enabled { 1. } else { 0.4 })),
-                ))
-                .child(label(caption, 12., 550., ink)),
-        );
-    }
-    keys
-}
-
-pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
-    let ink = rgb(0x181916);
+mod desktop;
+use desktop::*;
+pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let (width, height) = cx.window_size();
     let muted = rgb(0xc3c6bc);
     let orange = rgb(0xff6020);
-    let local = s.sessions.is_empty();
+
     let recording =
         matches!(s.phase, Phase::Recording(..)) || matches!(&s.phase,Phase::Usb(_,u) if u.active);
     let (status, draft) = match &s.phase {
@@ -585,65 +545,11 @@ pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
         Phase::Draft(_, body) => ("Entwurf", body.as_str()),
         Phase::Sending(_, body) => ("Sende …", body.as_str()),
     };
-    let destination = if local {
-        row()
-            .hit()
-            .label("Nur lokal")
-            .help("Nur lokal · keine OpenCode-Session ausgewählt")
-            .child(rune::icon(LOCAL, 19.).color(muted))
-    } else {
-        label(
-            &format!("OpenCode   {}/{}", s.index + 1, s.sessions.len()),
-            13.,
-            500.,
-            muted,
-        )
-    };
-    let mut footer = row().w_full().h(24.).center().gap(7.);
-    if matches!(&s.phase,Phase::Usb(_,u) if u.active) {
-        footer = waveform(s, orange);
-    } else if matches!(s.phase, Phase::Draft(..)) {
-        footer = footer
-            .child(label(
-                if s.standby.as_ref().is_some_and(|u| u.ready) {
-                    "Griff · Weiterreden"
-                } else if s.standby.is_some() {
-                    "USB …"
-                } else {
-                    ""
-                },
-                13.,
-                550.,
-                muted,
-            ))
-            .hit()
-            .help("Esc · Entwurf verwerfen")
-            .child(rune::icon(TRASH, 16.).color(muted))
-            .child(label("esc", 13., 500., muted));
-    } else if matches!(s.phase, Phase::Usb(..) | Phase::Idle | Phase::Recording(..)) {
-        let usb = matches!(s.phase, Phase::Usb(..));
-        if usb || s.standby.as_ref().is_some_and(|u| u.ready) {
-            footer = footer.child(label(
-                if recording {
-                    "Griff loslassen · Esc bricht ab"
-                } else {
-                    "Griff halten"
-                },
-                13.,
-                550.,
-                if usb { orange } else { muted },
-            ));
-        }
-        if !usb && !s.raw {
-            footer = footer
-                .hit()
-                .help("Leertaste zum Diktieren halten")
-                .child(rune::icon(SPACE, 23.).color(if recording { orange } else { muted }));
-        }
-    }
     let preview = col().key("preview").w_full().grow(1.).min_h(0.);
     let preview = if s.choosing && !s.pressed("s") && matches!(s.phase, Phase::Idle) {
         let mut items = preview
+            .fill(rgb(0x242522))
+            .padding(12.)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
@@ -681,28 +587,29 @@ pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
             );
         }
         items
-    } else if draft.is_empty() {
-        let twin = s
-            .sensors
-            .as_ref()
-            .and_then(monitor::Panel::twin)
-            .unwrap_or_default();
-        preview
-            .center()
-            .child(microphone(s.twin(twin), orange, s.covers_off))
     } else {
-        preview
-            .scroll(ScrollSpec { stick_bottom: true })
-            .child(label(draft, 18., 400., rgb(0xf8f8ed)).w_full().wrap())
+        home(s, status, draft, width, height, recording)
+    };
+    let panel = match s.desktop.page {
+        1 => control_center(s, width),
+        2 => labor(s),
+        3 => s.sensors.as_ref().map_or_else(col, |p| {
+            col()
+                .w_full()
+                .grow(1.)
+                .padding(14.)
+                .gap(12.)
+                .child(p.display())
+                .child(p.buttons())
+        }),
+        4 => settings(s),
+        _ => preview,
     };
     col()
         .key("walkie")
         .w_full()
         .h_full()
-        .padding(20.)
-        .gap(16.)
-        .radius(4.)
-        .fill(rgb(0xe8e7e2))
+        .fill(rgb(0xf0f1ef))
         .key_layer(|s: &mut State, e, _| s.down(e))
         .key_layer_up(|s: &mut State, e, _| {
             let before = s.held.len();
@@ -721,231 +628,8 @@ pub(super) fn view(s: &State, _: &mut Cx<State>) -> El {
                 }
             }
         })
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(6.)
-                .child(
-                    row()
-                        .grow(1.)
-                        .items_center()
-                        .hit()
-                        .window_drag()
-                        .cursor(rune::Cursor::Grab)
-                        .child(label("walkie", 27., 700., ink))
-                        .child(if s.lab_audio.enabled {
-                            label(" RAM", 10., 650., rgb(0x983606))
-                        } else {
-                            col()
-                        }),
-                )
-                .child(
-                    col()
-                        .key("debug-audio")
-                        .size(40., 30.)
-                        .center()
-                        .radius(5.)
-                        .fill(if s.debug { orange } else { rgb(0xdad9d3) })
-                        .role("button")
-                        .label("Debug · WAV und JSON speichern")
-                        .help("B · USB-Aufnahmen lokal speichern")
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(|s: &mut State| s.toggle_mode(false))
-                        .child(label("DBG", 11., 650., ink)),
-                )
-                .child(
-                    col()
-                        .key("raw-audio")
-                        .size(40., 30.)
-                        .center()
-                        .radius(5.)
-                        .fill(if s.raw { orange } else { rgb(0xdad9d3) })
-                        .role("button")
-                        .label("RAW · WAV ohne Hex")
-                        .help("R · WAV ohne Transkription")
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(|s: &mut State| s.toggle_mode(true))
-                        .child(label("RAW", 11., 650., ink)),
-                )
-                .child(
-                    col()
-                        .key("lab")
-                        .size(30., 30.)
-                        .center()
-                        .radius(5.)
-                        .fill(if s.lab() { ink } else { rgb(0xdad9d3) })
-                        .role("button")
-                        .label("Audio-Labor")
-                        .help("Audio-Labor · L")
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(|s: &mut State| s.toggle_panel(true))
-                        .child(rune::icon(LEVELS, 21.).color(if s.lab() { orange } else { ink })),
-                )
-                .child(
-                    col()
-                        .key("sensors")
-                        .size(30., 30.)
-                        .center()
-                        .radius(5.)
-                        .fill(if s.monitor && !s.lab() {
-                            ink
-                        } else {
-                            rgb(0xdad9d3)
-                        })
-                        .role("button")
-                        .label("Sensoren")
-                        .help("Sensoren · M")
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(|s: &mut State| s.toggle_monitor())
-                        .child(rune::icon(SENSORS, 21.).color(if s.monitor && !s.lab() {
-                            orange
-                        } else {
-                            ink
-                        })),
-                )
-                .child(
-                    col()
-                        .key("close")
-                        .size(28., 28.)
-                        .center()
-                        .role("button")
-                        .label("Walkie ausblenden")
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                            s.disconnect();
-                            tx.close_window()
-                        })
-                        .child(label("×", 22., 400., ink)),
-                ),
-        )
-        .child(
-            if let Some(panel) = s.sensors.as_ref().filter(|_| s.monitor) {
-                if s.lab() && !s.lab_audio.report.is_empty() {
-                    col()
-                        .w_full()
-                        .grow(1.)
-                        .min_h(0.)
-                        .padding(16.)
-                        .gap(10.)
-                        .fill(rgb(0x242522))
-                        .child(label(
-                            &s.lab_audio
-                                .clip
-                                .as_ref()
-                                .map(|c| c.describe())
-                                .unwrap_or_default(),
-                            13.,
-                            550.,
-                            orange,
-                        ))
-                        .child(
-                            col()
-                                .grow(1.)
-                                .min_h(0.)
-                                .w_full()
-                                .scroll(ScrollSpec {
-                                    stick_bottom: false,
-                                })
-                                .child(
-                                    label(&s.lab_audio.report, 15., 400., Color::WHITE)
-                                        .w_full()
-                                        .wrap(),
-                                ),
-                        )
-                        .child(label("Esc · Messung     L · Diktat", 12., 500., muted))
-                } else {
-                    panel.display()
-                }
-            } else {
-                col()
-                    .key("display")
-                    .grow(1.)
-                    .min_h(0.)
-                    .w_full()
-                    .radius(2.)
-                    .padding(16.)
-                    .gap(9.)
-                    .fill(rgb(0x242522))
-                    .child(
-                        row()
-                            .items_center()
-                            .w_full()
-                            .gap(6.)
-                            .child(destination)
-                            .child(col().grow(1.))
-                            .child(col().size(8., 8.).radius(4.).fill(if recording {
-                                orange
-                            } else {
-                                muted
-                            }))
-                            .child(label(
-                                status,
-                                13.,
-                                500.,
-                                if recording { orange } else { muted },
-                            ))
-                            .child(battery_control(s, muted)),
-                    )
-                    .child(if s.battery_menu {
-                        battery_options(s, muted)
-                    } else if s.sensors.as_ref().is_some_and(|p| p.battery.critical) {
-                        label(
-                            if s.battery_kind == battery::Kind::Nimh {
-                                "Akkus laden"
-                            } else {
-                                "Batterien prüfen"
-                            },
-                            13.,
-                            600.,
-                            rgb(0xff6756),
-                        )
-                    } else {
-                        col().h(0.)
-                    })
-                    .child(if let Some(t) = s.sessions.get(s.index) {
-                        col()
-                            .w_full()
-                            .help("Session auswählen")
-                            .cursor(rune::Cursor::Pointer)
-                            .on_press(|s: &mut State| {
-                                if matches!(s.phase, Phase::Idle) {
-                                    s.choosing = !s.choosing
-                                }
-                            })
-                            .child(
-                                label(
-                                    &format!("{} · {}", t.project_label(), t.title),
-                                    17.,
-                                    550.,
-                                    Color::WHITE,
-                                )
-                                .w_full()
-                                .wrap(),
-                            )
-                    } else {
-                        col().h(0.)
-                    })
-                    .child(preview)
-                    .child(label(&s.message, 13., 400., muted).w_full().wrap())
-                    .child(col().h(1.).w_full().fill(rgb(0x585a54)))
-                    .child(footer)
-            },
-        )
-        .child(
-            if let Some(panel) = s.sensors.as_ref().filter(|_| s.monitor) {
-                if s.lab() {
-                    lab_controls(&s.lab_audio)
-                } else {
-                    panel.buttons()
-                }
-            } else {
-                row()
-                    .w_full()
-                    .gap(12.)
-                    .child(keycap(s, "a", "Aktualisieren", orange, rgb(0xb54112)))
-                    .child(keycap(s, "s", "Session", rgb(0xfaf9f5), rgb(0xa6a59f)))
-                    .child(keycap(s, "d", "Senden", rgb(0x535452), rgb(0x292a28)))
-            },
-        )
+        .child(header(s, width))
+        .child(tabs(s))
+        .child(menu(s))
+        .child(panel)
 }

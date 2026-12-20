@@ -18,9 +18,17 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
 
 **Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.0), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
-### Build from source
+### Development UI
+
+The local build has five views. **Mikrofon** keeps the digital twin visible above the draft. Click a cover to slide it off or back on. **Modus** selects Text or RAW and toggles Debug. **Einstellungen** also controls the one-take RAM buffer. **Sensoren** shows grip, motion, and key events. Return to Mikrofon for USB dictation.
+
+In **Control Center**, choose a profile and gesture, then drag an action onto a button or click an action and its destination. Profiles are stored in `~/Library/Application Support/Walkie/controls-v1.json`. Testfeld previews physical button gestures without sending anything. The main view’s clickable icons run single-press actions on the local draft. Send uses the selected personal OpenCode session. Physical side buttons do not send or type into other apps.
+
+In **Audio-Labor**, use Testsignal to preview clipping. With a buffered USB take, choose Letzte Aufnahme and compare the original against adaptive or fixed gain (0–12 dB) using Hex A/B. Gain affects only the comparison. WAV export preserves the original.
 
 In the development build, hold the microphone icon beside the orange lever to dictate with Hex’s default input. Use the physical grip for USB audio. Click the battery icon to select Alkaline or NiMH. Walkie remembers the selection locally. Unknown shows the combined AAA voltage only. The bars and low-voltage warning are provisional estimates from unloaded readings on USB. Hover for voltage. Three consecutive critical readings trigger a warning. The thresholds have not been calibrated against battery discharge tests.
+
+### Build from source
 
 1. On a Mac, install a recent stable [Rust toolchain](https://rustup.rs/) and Xcode Command Line Tools. Install and start Hex. Walkie expects its CLI at `/opt/homebrew/bin/hex`. Set up a local transcription model and allow Hex to use your microphone.
 2. Build and launch from a terminal:

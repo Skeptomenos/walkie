@@ -2,6 +2,7 @@
 mod audio;
 mod background;
 mod battery;
+mod controls;
 mod monitor;
 mod process;
 #[cfg_attr(test, allow(dead_code))]
@@ -52,6 +53,8 @@ enum ResultEvent {
 
 #[derive(Default)]
 struct Lab {
+    gain: Option<u8>,
+    playback_view: bool,
     enabled: bool,
     clip: Option<audio::lab::Clip>,
     report: String,
@@ -82,6 +85,7 @@ impl Lab {
 
 #[derive(Default)]
 struct State {
+    desktop: controls::Desktop,
     battery_kind: battery::Kind,
     battery_menu: bool,
     lab_audio: Lab,
@@ -110,10 +114,14 @@ struct State {
 
 impl State {
     fn lab_action(&mut self, key: &str) {
-        if !self.lab() {
+        if !self.lab() && !(key == "p" && self.desktop.page == 4) {
             return;
         }
         let lab = &mut self.lab_audio;
+        if key == "v" || key == "w" {
+            lab.playback_view = true;
+            self.desktop.signal = false;
+        }
         if key == "p" {
             *lab = Lab {
                 enabled: !lab.enabled,
@@ -130,6 +138,7 @@ impl State {
         }
         let Some(clip) = lab.clip.clone() else { return };
         let export = key == "w";
+        let gain = lab.gain;
         let (tx, rx) = mpsc::channel();
         lab.pending = Some(rx);
         lab.report = if export {
@@ -143,7 +152,7 @@ impl State {
             let report = if export {
                 clip.export()
             } else {
-                clip.compare()
+                clip.compare(gain)
             };
             let _ = tx.send(report);
             if let Some(wake) = wake {
@@ -152,9 +161,7 @@ impl State {
         });
     }
     fn toggle_mode(&mut self, raw: bool) {
-        if self.monitor
-            || !(matches!(self.phase, Phase::Idle)
-                || (!raw && matches!(self.phase, Phase::Draft(..))))
+        if !(matches!(self.phase, Phase::Idle) || (!raw && matches!(self.phase, Phase::Draft(..))))
         {
             return;
         }
@@ -179,7 +186,8 @@ impl State {
         }
     }
     fn sync_grip(&mut self) -> bool {
-        if !matches!(self.phase, Phase::Idle | Phase::Draft(..))
+        if self.desktop.page != 0
+            || !matches!(self.phase, Phase::Idle | Phase::Draft(..))
             || self.monitor
             || self.attachment.is_some()
         {
@@ -334,6 +342,10 @@ impl State {
         self.usb_blocked = false;
         self.stop_usb();
         self.monitor = false;
+        self.desktop.page = 0;
+        self.desktop.clear_test();
+        self.desktop.test = false;
+        self.desktop.menu = 0;
         self.sensors = None;
     }
     fn toggle_monitor(&mut self) {
@@ -350,6 +362,13 @@ impl State {
             self.standby = None;
             self.connect();
             self.monitor = !self.monitor || self.lab() != lab;
+            self.desktop.page = if !self.monitor {
+                0
+            } else if lab {
+                2
+            } else {
+                3
+            };
             if let Some(p) = &mut self.sensors {
                 p.set_lab(self.monitor && lab);
             }
@@ -434,6 +453,8 @@ impl State {
                 let mut body = self.previous_draft.take().unwrap_or_default();
                 match result {
                     Ok(text) if !text.trim().is_empty() => {
+                        self.desktop.last = text.trim().to_owned();
+                        self.desktop.undo = Some(body.clone());
                         if !body.is_empty() {
                             body.push(' ');
                         }
@@ -495,6 +516,8 @@ impl State {
                 if !body.trim().is_empty() =>
             {
                 self.message.clear();
+                self.desktop.last = body.clone();
+                self.desktop.undo = Some(String::new());
                 Phase::Draft(target, body)
             }
             (Phase::Transcribing(_), ResultEvent::Transcript(result)) => {
@@ -539,6 +562,16 @@ impl State {
             return true;
         }
         self.held.push(event.key.clone());
+        if key == "esc" && self.desktop.menu != 0 {
+            self.desktop.menu = 0;
+            return true;
+        }
+        if matches!(self.desktop.page, 1 | 4) {
+            if key == "esc" {
+                self.navigate(0);
+            }
+            return true;
+        }
         if self.lab()
             && (matches!(key, "p" | "v" | "w")
                 || key == "esc"
@@ -632,11 +665,32 @@ impl State {
 
 mod ui;
 use ui::*;
-const DEFAULT_SIZE: (f32, f32) = (420., 476.);
+const DEFAULT_SIZE: (f32, f32) = (766., 560.);
 
 fn app() -> AppSpec<State> {
     AppSpec {
         scenes: &[
+            ("control", |s| s.desktop.page = 1),
+            ("desktop", |s| {
+                let mut panel = monitor::Panel::open(None);
+                panel.battery.update(2678, battery::Kind::Unknown);
+                s.sensors = Some(panel);
+                s.phase = Phase::Idle;
+            }),
+            ("settings", |s| s.desktop.page = 4),
+            ("sensors-demo", |s| {
+                s.sensors = Some(monitor::Panel::demo());
+                s.sensors.as_mut().unwrap().set_lab(false);
+                s.monitor = true;
+                s.desktop.page = 3;
+            }),
+            ("gain-demo", |s| {
+                s.sensors = Some(monitor::Panel::demo());
+                s.monitor = true;
+                s.desktop.page = 2;
+                s.desktop.signal = true;
+                s.lab_audio.playback_view = true;
+            }),
             ("held-s", |s| s.held.push(Key::Text("s".into()))),
             ("open-mic", |s| s.covers_off = [true, true]),
             ("battery-demo", |s| {
@@ -646,6 +700,7 @@ fn app() -> AppSpec<State> {
                 s.battery_menu = true;
             }),
             ("lab-demo", |s| {
+                s.desktop.page = 2;
                 s.monitor = true;
                 s.sensors = Some(monitor::Panel::demo());
             }),
@@ -653,12 +708,15 @@ fn app() -> AppSpec<State> {
         setup: Some(|s: &mut State, wake| {
             s.wake = Some(wake);
             if !cfg!(test) && !std::env::args().skip(1).any(|a| a.starts_with("--")) {
+                s.desktop.load();
                 s.connect();
             }
             if !cfg!(test) && std::env::var("WALKIE_MONITOR").as_deref() == Ok("1") {
                 s.toggle_monitor();
             }
-            s.reload();
+            if !std::env::args().any(|a| a == "--scene") {
+                s.reload();
+            }
         }),
         poll: Some(|s, _, tx| {
             background::poll(s);
@@ -668,7 +726,11 @@ fn app() -> AppSpec<State> {
                 .as_mut()
                 .is_some_and(|p| p.poll(s.monitor, s.battery_kind));
             let lab_change = s.lab_audio.poll();
-            let sensor_change = s.sync_grip() || sensors || usb_change || lab_change;
+            let test_change = s.desktop.test_buttons(
+                s.sensors.as_ref().and_then(monitor::Panel::twin),
+                std::time::Instant::now(),
+            );
+            let sensor_change = s.sync_grip() || sensors || usb_change || lab_change || test_change;
             if sensor_change {
                 tx.instant();
             }
@@ -716,8 +778,8 @@ fn main() {
             .transparent(true)
             .borderless(true)
             .resizable(true)
-            .min_size((360., 464.))
-            .max_size((740., 900.))
+            .min_size((620., 520.))
+            .max_size((1120., 960.))
             .macos(|m| m.corner_radius(4.).shadow(true)),
     );
     if std::env::args().skip(1).any(|a| a.starts_with("--")) {
@@ -735,7 +797,7 @@ fn main() {
         .tooltip("Walkie · EP–2350")
         .menu(vec![
             TrayItem::action("open", "Walkie öffnen"),
-            TrayItem::action("reset", "Standardgröße · 420 × 476"),
+            TrayItem::action("reset", "Standardgröße · 766 × 560"),
             TrayItem::action("hide", "Ausblenden"),
             TrayItem::Separator,
             TrayItem::action("quit", "Walkie beenden"),

@@ -487,7 +487,7 @@ fn remove_and_replace_both_covers() {
     let mut rt = rune::Runtime::new(
         State::default(),
         view,
-        (420., 476.),
+        DEFAULT_SIZE,
         rune::Env {
             system_dark: true,
             scale: 1.,
@@ -495,10 +495,10 @@ fn remove_and_replace_both_covers() {
     );
     rt.frame(0.);
     for (x, y, expected) in [
-        (210., 180., [true, false]),
-        (210., 245., [true, true]),
-        (102., 180., [false, true]),
-        (318., 245., [false, false]),
+        (390., 226., [true, false]),
+        (390., 370., [true, true]),
+        (150., 226., [false, true]),
+        (640., 370., [false, false]),
     ] {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -510,26 +510,127 @@ fn remove_and_replace_both_covers() {
 }
 
 #[test]
-fn mouse_holds_cap_and_matching_mic_button_until_release() {
-    for (i, x) in [80., 210., 340.].into_iter().enumerate() {
+fn mouse_holds_matching_mic_button_until_release() {
+    for (i, y) in [214., 280., 382.].into_iter().enumerate() {
         let mut rt = rune::Runtime::new(
             State::default(),
             view,
-            (420., 476.),
+            DEFAULT_SIZE,
             rune::Env {
                 system_dark: true,
                 scale: 1.,
             },
         );
         rt.frame(0.);
-        rt.pointer_down(x, 410.);
+        rt.pointer_down(516., y);
         rt.frame(0.016);
         assert!(rt.state.pressed(["a", "s", "d"][i]));
         assert!(rt.state.twin(Default::default()).buttons[i]);
-        rt.pointer_up(x, 410.);
+        rt.pointer_up(516., y);
         rt.frame(0.016);
         assert_eq!(rt.state.twin(Default::default()).buttons, [false; 3]);
     }
+}
+#[test]
+fn test_field_recognises_gestures_without_delivery() {
+    let mut s = State::default();
+    s.navigate(1);
+    s.desktop.test = true;
+    let start = std::time::Instant::now();
+    let mut step = |ms, down, grip| {
+        let t = monitor::Twin {
+            buttons: [down, false, false],
+            grip,
+            ..Default::default()
+        };
+        s.desktop
+            .test_buttons(Some(t), start + std::time::Duration::from_millis(ms));
+        s.desktop.feedback.clone()
+    };
+    step(0, true, 0.);
+    step(32, false, 0.);
+    assert_eq!(step(330, false, 0.), "Absenden simuliert");
+    step(400, true, 0.);
+    step(440, false, 0.);
+    step(510, true, 0.);
+    assert!(step(560, false, 0.).starts_with("Doppelt"));
+    step(600, true, 0.);
+    assert!(step(1200, false, 0.).starts_with("Halten"));
+    step(1400, true, 1.);
+    assert!(step(1450, false, 1.).starts_with("Beim Diktieren"));
+    assert!(matches!(s.phase, Phase::Idle) && s.pending.is_none());
+}
+
+#[test]
+fn navigation_preserves_draft_and_modes() {
+    let mut s = State {
+        phase: Phase::Draft(Target::preview(), "bewahren".into()),
+        ..Default::default()
+    };
+    for tab in [1, 2, 3, 4, 0] {
+        s.navigate(tab);
+        assert_eq!(s.desktop.page, tab);
+        assert_eq!(s.monitor, matches!(tab, 2 | 3));
+        s.toggle_mode(true);
+        assert!(!s.raw);
+        assert!(matches!(&s.phase,Phase::Draft(_,t) if t=="bewahren"));
+    }
+}
+
+#[test]
+fn mic_icon_starts_and_releases_hex() {
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    rt.pointer_down(245., 224.);
+    rt.frame(0.016);
+    assert!(matches!(rt.state.phase, Phase::Recording(..)));
+    rt.pointer_up(245., 224.);
+    rt.frame(0.016);
+    assert!(matches!(rt.state.phase, Phase::Transcribing(..)));
+}
+
+#[test]
+fn drag_to_bind_in_one_profile_and_restore() {
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    rt.pointer_down(225., 80.);
+    rt.pointer_up(225., 80.);
+    for _ in 0..40 {
+        rt.frame(0.016);
+    }
+    assert_eq!(rt.state.desktop.page, 1);
+    rt.pointer_down(707., 235.);
+    for x in (317..707).rev().step_by(10) {
+        rt.pointer_move(x as f32, 243.);
+        rt.frame(0.016);
+    }
+    rt.pointer_up(317., 243.);
+    rt.frame(0.016);
+    assert_eq!(rt.state.desktop.keys(), [3, 1, 2]);
+    rt.state.profile(1);
+    rt.state.assign(1, 9);
+    rt.state.profile(0);
+    assert_eq!(rt.state.desktop.keys(), [3, 1, 2]);
+    rt.state.restore_controls(true);
+    assert_eq!(rt.state.desktop.keys(), [0, 1, 2]);
+    rt.state.restore_controls(false);
+    assert_eq!(rt.state.desktop.keys(), [3, 1, 2]);
 }
 
 #[test]

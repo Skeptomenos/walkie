@@ -621,7 +621,16 @@ impl Panel {
                     .w_full()
                     .child(label(&event, 14., 500., orange))
                     .child(col().grow(1.))
-                    .child(label("M · zurück", 12., 500., dim)),
+                    .child(
+                        label("Maximum löschen", 12., 500., dim)
+                            .role("button")
+                            .cursor(rune::Cursor::Pointer)
+                            .on_press(|s: &mut super::State| {
+                                if let Some(panel) = s.sensors.as_mut() {
+                                    panel.reset_peak()
+                                }
+                            }),
+                    ),
             )
     }
     pub fn buttons(&self) -> El {

@@ -40,7 +40,23 @@ impl Clip {
         }
     }
 
-    pub fn compare(&self) -> String {
+    pub fn peaks(&self) -> Vec<f32> {
+        let block = (self.pcm.len() / 2).div_ceil(96).max(1);
+        self.pcm
+            .chunks(2 * block)
+            .map(|buf| {
+                buf.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|v| i16::from_le_bytes([v[0], v[1]]).unsigned_abs())
+                    .max()
+                    .unwrap_or(0) as f32
+                    / 32768.
+            })
+            .collect()
+    }
+
+    pub fn compare(&self, gain: Option<u8>) -> String {
         if let Some(reason) = self.rejected {
             return reason.into();
         }
@@ -51,13 +67,34 @@ impl Clip {
             _ => "Hex-API nicht verfügbar".into(),
         };
         let original = render(&self.pcm);
-        let (processed, boost) = adaptive(&self.pcm);
+        let (processed, boost) = if let Some(db) = gain {
+            let factor = 10f32.powf(db as f32 / 20.);
+            (
+                self.pcm
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .flat_map(|v| {
+                        ((i16::from_le_bytes([v[0], v[1]]) as f32 * factor).round() as i16)
+                            .to_le_bytes()
+                    })
+                    .collect(),
+                db as f32,
+            )
+        } else {
+            adaptive(&self.pcm)
+        };
         let adjusted = if boost == 0. {
             original.clone()
         } else {
             render(&processed)
         };
-        format!("A · Original\n{original}\n\nB · Adaptiv · max. +{boost:.1} dB\n{adjusted}")
+        let mode = if gain.is_some() {
+            "Manuell"
+        } else {
+            "Adaptiv · max."
+        };
+        format!("A · Original\n{original}\n\nB · {mode} +{boost:.1} dB\n{adjusted}")
     }
 }
 

@@ -1,0 +1,716 @@
+use super::*;
+use controls::{ACTIONS, GESTURES, PROFILES};
+pub(super) fn control_center(s: &State, width: f32) -> El {
+    let d = &s.desktop;
+    let mut gestures = row().w_full().gap(1.).fill(rgb(0xbcbeba));
+    for (i, name) in GESTURES.iter().enumerate() {
+        gestures = gestures.child(
+            button(name, d.gesture == i, move |s| {
+                s.desktop.gesture = i;
+                s.desktop.selected = None
+            })
+            .grow(1.),
+        );
+    }
+    let scale = ((width - 244.) / 252.).clamp(1.35, 1.9);
+    let mut board = col().grow(1.).min_h(0.).child(gestures).child(
+        row()
+            .w_full()
+            .grow(1.)
+            .center()
+            .child(microphone(s, twin(s), accent(), [false, false]).scale(scale))
+            .child(col().w(106. * scale)),
+    );
+    if d.test {
+        board = board.child(
+            row()
+                .w_full()
+                .items_center()
+                .padding(12.)
+                .fill(ink())
+                .child(label(
+                    if d.feedback.is_empty() {
+                        "Test · Taste drücken"
+                    } else {
+                        &d.feedback
+                    },
+                    14.,
+                    500.,
+                    Color::WHITE,
+                ))
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .h(30.)
+                        .scroll(ScrollSpec { stick_bottom: true })
+                        .child(
+                            label(
+                                &d.sample,
+                                13.,
+                                500.,
+                                if d.highlighted { ink() } else { Color::WHITE },
+                            )
+                            .w_full()
+                            .wrap()
+                            .fill(if d.highlighted {
+                                accent()
+                            } else {
+                                ink()
+                            }),
+                        ),
+                )
+                .child(button("Leeren", true, |s| s.desktop.clear_test()).w(58.)),
+        )
+    }
+    board = board.child(line()).child(
+        row()
+            .w_full()
+            .items_center()
+            .padding(8.)
+            .child(label(
+                d.selected.map_or("Belegung", |i| ACTIONS[i]),
+                13.,
+                550.,
+                ink(),
+            ))
+            .child(space())
+            .child(button("Rückgängig", false, |s| s.restore_controls(false)).w(85.))
+            .child(button("Zurücksetzen", false, |s| s.restore_controls(true)).w(100.)),
+    );
+    let mut library =
+        col()
+            .w(213.)
+            .gap(1.)
+            .fill(ink())
+            .child(
+                col()
+                    .center()
+                    .h(33.)
+                    .fill(paper())
+                    .child(label("Aktionen", 13., 550., ink())),
+            );
+    for j in 0..6 {
+        let mut r = row().gap(1.).w_full().grow(1.);
+        for i in [2 * j, 2 * j + 1] {
+            let name = ACTIONS[i];
+            let item = col()
+                .key(format!("action-{i}"))
+                .w(106.)
+                .grow(1.)
+                .center()
+                .gap(4.)
+                .role("button")
+                .label(name)
+                .cursor(rune::Cursor::Grab)
+                .fill(if d.selected == Some(i) {
+                    accent()
+                } else {
+                    rgb(0xfafaf8)
+                })
+                .drag_payload(i)
+                .hover_fill(rgb(0xe4e5e2))
+                .drag_preview_label(name)
+                .on_press(move |s: &mut State| {
+                    s.desktop.selected = if s.desktop.selected == Some(i) {
+                        None
+                    } else {
+                        Some(i)
+                    }
+                })
+                .child(rune::icon(action_icon(i), 23.).color(ink()))
+                .child(label(name, 11.5, 500., ink()));
+            r = r.child(item)
+        }
+        library = library.child(r)
+    }
+    row()
+        .grow(1.)
+        .w_full()
+        .child(board)
+        .child(col().w(1.).fill(ink()))
+        .child(library)
+}
+
+pub(super) fn labor(s: &State) -> El {
+    let l = &s.lab_audio;
+    let mut sheet = col().w_full().grow(1.).padding(14.).gap(9.);
+    let mut tools = row().items_center().w_full().gap(5.);
+    for (i, name) in ["Live", "Letzte Aufnahme", "Testsignal"]
+        .into_iter()
+        .enumerate()
+    {
+        tools = tools.child(
+            button(
+                name,
+                if i == 0 {
+                    !l.playback_view
+                } else {
+                    l.playback_view && s.desktop.signal == (i == 2)
+                },
+                move |s| {
+                    s.desktop.signal = i == 2;
+                    s.lab_audio.playback_view = i != 0;
+                },
+            )
+            .w([52., 128., 89.][i]),
+        );
+    }
+    sheet = sheet.child(
+        tools
+            .child(space())
+            .child(button("Debug", s.debug, |s| s.toggle_mode(false)).w(62.))
+            .child(
+                button(
+                    if l.enabled { "RAM an" } else { "RAM aus" },
+                    l.enabled,
+                    |s| s.lab_action("p"),
+                )
+                .w(75.),
+            ),
+    );
+    if !l.playback_view {
+        return sheet.child(s.sensors.as_ref().map_or_else(col, monitor::Panel::display));
+    }
+    let peaks = if s.desktop.signal {
+        (0..96)
+            .map(|i| {
+                let t = i as f32;
+                0.3981 * (t * 0.19).cos().powi(4) * (t * 1.6).cos().abs()
+            })
+            .collect()
+    } else if let Some(clip) = &l.clip {
+        if !l.report.is_empty() {
+            return sheet
+                .child(
+                    col()
+                        .w_full()
+                        .grow(1.)
+                        .min_h(0.)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .padding(12.)
+                        .fill(ink())
+                        .child(label(&l.report, 15., 400., Color::WHITE).w_full().wrap()),
+                )
+                .child(button("Zurück", false, |s| s.lab_action("esc")));
+        }
+        sheet = sheet.child(label(&clip.describe(), 13., 550., ink()));
+        clip.peaks()
+    } else {
+        return sheet.child(
+            col()
+                .w_full()
+                .grow(1.)
+                .center()
+                .gap(14.)
+                .child(label(
+                    if s.raw {
+                        "RAW deaktivieren, um ein Diktat zu puffern."
+                    } else if l.enabled {
+                        "Ein Diktat mit dem USB-Griff aufnehmen."
+                    } else {
+                        "Der Puffer ist ausgeschaltet."
+                    },
+                    15.,
+                    500.,
+                    ink(),
+                ))
+                .child(
+                    button(
+                        if s.raw {
+                            "Textmodus"
+                        } else if l.enabled {
+                            "Zum Mikrofon"
+                        } else {
+                            "Puffer aktivieren"
+                        },
+                        true,
+                        |s| {
+                            if s.raw {
+                                s.toggle_mode(true)
+                            } else if s.lab_audio.enabled {
+                                s.navigate(0)
+                            } else {
+                                s.lab_action("p")
+                            }
+                        },
+                    )
+                    .w(154.),
+                ),
+        );
+    };
+    let factor = 10f32.powf(l.gain.unwrap_or(0) as f32 / 20.);
+    let peak = peaks.iter().copied().fold(0., f32::max) * factor;
+    let mut plot = row()
+        .w_full()
+        .items_center()
+        .padding(12.)
+        .gap(2.)
+        .fill(ink())
+        .h(132.);
+    for value in peaks {
+        let v = value * factor;
+        plot = plot.child(
+            col()
+                .w(1.)
+                .grow(1.)
+                .h((104. * v).clamp(2., 104.))
+                .fill(if v > 1. { rgb(0xff3030) } else { accent() }),
+        )
+    }
+    let level = if peak > 1. {
+        format!("Übersteuert · +{:.1} dB", 20. * peak.log10())
+    } else if peak == 0. {
+        "Stille".into()
+    } else {
+        format!("Peak {:.1} dBFS", 20. * peak.log10())
+    };
+    sheet = sheet
+        .child(plot)
+        .child(
+            row()
+                .items_center()
+                .w_full()
+                .child(label(
+                    &level,
+                    15.,
+                    550.,
+                    if peak > 1. { rgb(0xb23406) } else { ink() },
+                ))
+                .child(space())
+                .child(label(
+                    if s.desktop.signal {
+                        "Simulation"
+                    } else {
+                        "Original bleibt unverändert"
+                    },
+                    13.,
+                    450.,
+                    ink(),
+                )),
+        )
+        .child(line());
+    let mut gain =
+        row()
+            .items_center()
+            .gap(2.)
+            .w_full()
+            .child(label("Gain · dB  ", 13., 550., ink()));
+    for db in 0..=12 {
+        gain = gain.child(
+            button(&db.to_string(), l.gain == Some(db), move |s| {
+                s.lab_audio.gain = Some(db)
+            })
+            .grow(1.),
+        )
+    }
+    sheet = sheet.child(gain);
+    if !s.desktop.signal {
+        sheet = sheet.child(
+            row()
+                .items_center()
+                .gap(8.)
+                .child(button("Adaptiv", l.gain.is_none(), |s| s.lab_audio.gain = None).w(94.))
+                .child(button("Hex A / B", true, |s| s.lab_action("v")).w(103.))
+                .child(button("WAV sichern", false, |s| s.lab_action("w")).w(105.)),
+        );
+    }
+    sheet
+}
+pub(super) fn ink() -> Color {
+    rgb(0x1d1e1b)
+}
+pub(super) fn paper() -> Color {
+    rgb(0xf0f1ef)
+}
+fn accent() -> Color {
+    rgb(0xff6020)
+}
+fn line() -> El {
+    col().w_full().h(1.).fill(rgb(0xbcbeba))
+}
+fn space() -> El {
+    col().grow(1.)
+}
+const MARK: &rune::Icon = symbol!(
+    "walkie-wave",
+    "M1 11V13 M5 7V17 M9 3V21 M13 5V19 M17 8V16 M21 10V14"
+);
+pub(super) fn action_icon(i: usize) -> &'static rune::Icon {
+    match i {
+        0 => symbol!("return", "M20 5V15H4 M10 9L4 15L10 21"),
+        1 => symbol!("undo", "M9 5L3 11L9 17 M3 11H13Q21 11 21 20"),
+        2 => symbol!("paste", "M8 5H5V21H19V5H16 M8 3H16V7H8Z M9 12H15 M9 16H13"),
+        3 => symbol!("para", "M14 4V20 M18 4V20 M21 4H9A5 5 0 0 0 9 14H14"),
+        4 => symbol!("tab", "M3 12H16 M11 7L16 12L11 17 M21 4V20"),
+        5 => symbol!("esc", "M6 6L18 18 M6 18L18 6"),
+        6 => symbol!(
+            "select",
+            "M7 3H3V7 M17 3H21V7 M3 17V21H7 M17 21H21V17 M7 8H17V16H7Z"
+        ),
+        7 => symbol!("blank", "M3 10V16H21V10"),
+        8 => symbol!("copy", "M9 9H20V21H9Z M5 15H3V3H14V5"),
+        9 => symbol!("next", "M4 5L14 12L4 19Z M18 5V19"),
+        10 => symbol!("prev", "M20 5L10 12L20 19Z M6 5V19"),
+        _ => symbol!("empty", "M5 12H19"),
+    }
+}
+fn button(name: &str, active: bool, click: impl Fn(&mut State) + 'static) -> El {
+    col()
+        .h(33.)
+        .center()
+        .role("button")
+        .label(name.to_owned())
+        .cursor(rune::Cursor::Pointer)
+        .fill(if active { ink() } else { paper() })
+        .on_press(move |s: &mut State| click(s))
+        .child(label(
+            name,
+            13.,
+            500.,
+            if active { Color::WHITE } else { ink() },
+        ))
+}
+pub(super) fn header(s: &State, width: f32) -> El {
+    let d = &s.desktop;
+    let mut bar = row().w_full().items_center().padding(12.).gap(6.).child(
+        row()
+            .items_center()
+            .gap(6.)
+            .hit()
+            .window_drag()
+            .grow(1.)
+            .child(rune::icon(MARK, 28.).color(ink()))
+            .child(label("walkie", 30., 600., ink())),
+    );
+    for (i, title) in [
+        if s.raw {
+            "Modus · RAW"
+        } else {
+            "Modus · Text"
+        },
+        PROFILES[d.profile],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = i + 1;
+        bar = bar.child(
+            col()
+                .w(if i == 0 { 118. } else { 104. })
+                .gap(1.)
+                .child(
+                    button(&format!("{title}  ⌄"), d.menu == id, move |s| {
+                        s.battery_menu = false;
+                        s.desktop.menu = if s.desktop.menu == id { 0 } else { id }
+                    })
+                    .w_full(),
+                )
+                .child(
+                    col()
+                        .h(1.)
+                        .w_full()
+                        .fill(if i == 0 && s.raw { accent() } else { ink() }),
+                ),
+        );
+        if i == 0 && s.debug {
+            bar = bar.child(
+                button("DBG", false, |s| s.toggle_mode(false))
+                    .w(40.)
+                    .fill(accent()),
+            )
+        }
+    }
+    if d.page == 1 {
+        bar = bar.child(
+            button(
+                if width < 700. { "Test" } else { "Testfeld" },
+                d.test,
+                |s| {
+                    s.desktop.clear_test();
+                    s.desktop.test = !s.desktop.test
+                },
+            )
+            .w(52.),
+        );
+    }
+    bar.child(
+        col()
+            .size(30., 32.)
+            .center()
+            .key("close")
+            .role("button")
+            .label("Ausblenden")
+            .cursor(rune::Cursor::Pointer)
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.disconnect();
+                tx.close_window()
+            })
+            .child(label("−", 19., 500., ink())),
+    )
+}
+pub(super) fn tabs(s: &State) -> El {
+    let mut tabs = row().w_full().gap(1.).fill(ink());
+    for (i, name) in [
+        "Mikrofon",
+        "Control Center",
+        "Audio-Labor",
+        "Sensoren",
+        "Einstellungen",
+    ]
+    .iter()
+    .enumerate()
+    {
+        tabs = tabs.child(
+            button(name, i == s.desktop.page, move |s| s.navigate(i))
+                .key(format!("tab-{i}"))
+                .w(1.)
+                .grow(1.)
+                .h(39.),
+        );
+    }
+    col()
+        .w_full()
+        .fill(ink())
+        .child(col().h(1.))
+        .child(tabs)
+        .child(col().h(1.))
+}
+pub(super) fn menu(s: &State) -> El {
+    let mut menu = row().w_full().gap(1.).fill(rgb(0xbcbeba));
+    match s.desktop.menu {
+        1 => {
+            for (i, name) in ["Text · Hex", "RAW · WAV", "Debug"].iter().enumerate() {
+                menu = menu.child(
+                    button(name, [!s.raw, s.raw, s.debug][i], move |s| {
+                        if i == 2 || s.raw != (i == 1) {
+                            s.toggle_mode(i != 2)
+                        }
+                        s.desktop.menu = 0
+                    })
+                    .grow(1.)
+                    .help(if i == 2 {
+                        "Audio und Diagnosedaten lokal speichern"
+                    } else if i == 1 {
+                        "USB-Audio lokal speichern, ohne Hex"
+                    } else {
+                        "Lokal transkribieren"
+                    }),
+                )
+            }
+        }
+        2 => {
+            for (i, name) in PROFILES.iter().enumerate() {
+                menu =
+                    menu.child(button(name, s.desktop.profile == i, move |s| s.profile(i)).grow(1.))
+            }
+        }
+        _ => return col().h(0.),
+    }
+    menu
+}
+fn twin(s: &State) -> monitor::Twin {
+    s.twin(
+        s.sensors
+            .as_ref()
+            .and_then(monitor::Panel::twin)
+            .unwrap_or_default(),
+    )
+}
+pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recording: bool) -> El {
+    let mut stage = col().grow(1.).w_full().min_h(0.).padding(14.);
+    let critical = s.sensors.as_ref().is_some_and(|p| p.battery.critical);
+    let mut info = row()
+        .w_full()
+        .child(label("EP–2350    FX–MIC", 13., 500., rgb(0x50514e)))
+        .child(space());
+    if critical {
+        info = info.child(label("Batterien prüfen  ", 13., 600., rgb(0xb1390b)))
+    }
+    info = info.child(
+        col()
+            .items_center()
+            .gap(3.)
+            .child(label(
+                if status.is_empty() { "USB …" } else { status },
+                13.,
+                550.,
+                if recording { rgb(0xb1390b) } else { ink() },
+            ))
+            .child(battery_control(s, ink())),
+    );
+    stage = stage.child(info);
+    if s.battery_menu {
+        stage = stage.child(battery_options(s, ink()))
+    }
+    let extra = if s.battery_menu { 30. } else { 0. } + if s.desktop.menu != 0 { 34. } else { 0. };
+    let scale = ((w - 36.) / 329.)
+        .min((h - 272. - extra) / 121.)
+        .clamp(1., 2.8);
+    stage = stage.child(
+        col()
+            .center()
+            .grow(1.)
+            .w_full()
+            .child(microphone(s, twin(s), accent(), s.covers_off).scale(scale)),
+    );
+    let mut strip = col()
+        .key("display")
+        .w_full()
+        .h(100.)
+        .padding(12.)
+        .gap(6.)
+        .fill(rgb(0x222320));
+    let destination = s
+        .sessions
+        .get(s.index)
+        .map(|t| format!("{} · {}", t.project_label(), t.title));
+    let mut head = row()
+        .items_center()
+        .w_full()
+        .gap(7.)
+        .child(label(
+            if s.raw {
+                "RAW · WAV"
+            } else if draft.is_empty() {
+                "Letztes Transkript"
+            } else {
+                "Entwurf"
+            },
+            12.,
+            500.,
+            rgb(0xc3c6bc),
+        ))
+        .child(space());
+    if let Some(title) = destination.as_ref().filter(|_| !recording) {
+        let short = if title.chars().count() > 26 {
+            format!("{}…", title.chars().take(25).collect::<String>())
+        } else {
+            title.clone()
+        };
+        head = head.child(label(&short, 12., 550., Color::WHITE).help(title.clone()));
+    }
+    if recording {
+        head = head.child(waveform(s, accent()).w(215.))
+    } else if matches!(s.phase, Phase::Draft(..)) {
+        if !s.raw {
+            head = head.child(button("Kopieren", true, |_| {}).w(76.).on_press(
+                |s: &mut State, tx: &mut rune::Tx| {
+                    if let Phase::Draft(_, body) = &s.phase {
+                        tx.copy(body.clone())
+                    }
+                },
+            ))
+        }
+        head = head.child(button("Verwerfen", true, |s| s.tap("esc")).w(82.));
+        if let Some(t) = s.sessions.get(s.index) {
+            head = head.child(
+                button("Senden", false, |s| s.tap("d"))
+                    .w(72.)
+                    .fill(accent())
+                    .help(t.title.clone()),
+            )
+        }
+    } else if !s.sessions.is_empty() {
+        head = head.child(button("Ziel wählen", true, |s| s.tap("s")).w(99.))
+    } else if !s.envelope.is_empty() {
+        head = head.child(waveform(s, accent()).w(215.))
+    }
+    let text = if !draft.is_empty() {
+        draft
+    } else if s.raw {
+        "USB-Griff halten"
+    } else if s.desktop.last.is_empty() {
+        "Griff zum Diktieren halten"
+    } else {
+        &s.desktop.last
+    };
+    strip = strip.child(head).child(
+        col()
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec { stick_bottom: true })
+            .child(label(text, 16., 400., Color::WHITE).w_full().wrap()),
+    );
+    if !s.message.is_empty() {
+        stage = stage.child(label(&s.message, 12., 550., rgb(0x943505)).w_full().wrap())
+    }
+    col().w_full().grow(1.).child(stage).child(strip)
+}
+pub(super) fn settings(s: &State) -> El {
+    let mut sheet = col()
+        .w_full()
+        .grow(1.)
+        .padding(21.)
+        .gap(10.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(label("Einstellungen", 22., 500., ink()))
+        .child(line());
+    for (i, (name, detail, on)) in [
+        (
+            "Letzte Aufnahme behalten",
+            "Ein USB-Diktat im RAM fürs Audio-Labor",
+            s.lab_audio.enabled,
+        ),
+        (
+            "RAW",
+            "Original-WAV lokal speichern, ohne Transkription",
+            s.raw,
+        ),
+        (
+            "Debug",
+            "Audio, Sensorwerte und Einstellungen lokal speichern",
+            s.debug,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sheet = sheet
+            .child(
+                row()
+                    .items_center()
+                    .w_full()
+                    .child(
+                        col()
+                            .gap(3.)
+                            .child(label(name, 15., 550., ink()))
+                            .child(label(detail, 12., 400., rgb(0x535550))),
+                    )
+                    .child(space())
+                    .child(
+                        button(if on { "An" } else { "Aus" }, false, move |s| match i {
+                            0 => s.lab_action("p"),
+                            1 => s.toggle_mode(true),
+                            _ => s.toggle_mode(false),
+                        })
+                        .w(54.)
+                        .fill(if on { accent() } else { rgb(0xdcded9) }),
+                    ),
+            )
+            .child(line());
+    }
+    sheet
+        .child(battery_options(s, ink()))
+        .child(line())
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(label("OpenCode · Persönliche Sitzungen", 14., 500., ink()))
+                .child(space())
+                .child(
+                    button("Aktualisieren", false, |s| {
+                        s.navigate(0);
+                        s.tap("a")
+                    })
+                    .w(105.),
+                ),
+        )
+        .child(label(&s.message, 12., 500., ink()).w_full().wrap())
+}
