@@ -247,10 +247,18 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
                 ));
         }
     }
-    // Only the hardware travels. Each page owns its own labels and hit areas.
+    // Let the previous labels fade before the hardware crosses them.
+    use rune::{AnimExt, Curve, Easing, Transition};
+    let flight = Curve::tween(0.22, Easing::EASE_IN_OUT).delay(0.065);
+    let caption = |el: El| {
+        el.transition(Transition::opacity()).transition_motion(
+            Curve::tween(0.10, Easing::EASE_OUT).delay(0.255),
+            Curve::tween(0.065, Easing::EASE_OUT),
+        )
+    };
     mic = col()
         .size(102., 121.)
-        .child(mic.child(front).matched("fx-mic"));
+        .child(mic.child(front).matched("fx-mic").matched_motion(flight));
     for (i, key) in s.desktop.keys().into_iter().enumerate() {
         let y = [19.5, 47.5, 94.5][i];
         let button = if control {
@@ -277,7 +285,7 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
                 .child(rune::icon(action_icon(key), 12.).color(ink()))
         };
         mic = mic.child(
-            button
+            caption(button)
                 .key(format!("binding-{i}"))
                 .role("button")
                 .label(controls::ACTIONS[key])
@@ -300,7 +308,7 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
         return mic;
     }
     mic.child(
-        col()
+        caption(col())
             .absolute(-25., if top { 78. } else { 13. })
             .size(26., 26.)
             .center()
@@ -595,17 +603,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let panel = match s.desktop.page {
         1 => page_transition(control_center(s, width), "control-center"),
-        2 => labor(s),
-        3 => s.sensors.as_ref().map_or_else(col, |p| {
-            col()
-                .w_full()
-                .grow(1.)
-                .padding(14.)
-                .gap(12.)
-                .child(p.display())
-                .child(p.buttons())
-        }),
-        4 => settings(s),
+        2 if s.lab_audio.playback_view => page_transition(labor(s), "clip-page"),
+        2 => page_transition(labor(s), "monitor-page"),
+        3 => page_transition(
+            s.sensors.as_ref().map_or_else(col, |p| {
+                col()
+                    .w_full()
+                    .grow(1.)
+                    .padding(14.)
+                    .gap(12.)
+                    .child(p.display())
+                    .child(page_transition(p.buttons(), "sensor-buttons"))
+            }),
+            "monitor-page",
+        ),
+        4 => page_transition(settings(s), "settings-page"),
         _ => page_transition(preview, "microphone-page"),
     };
     col()
@@ -632,14 +644,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         })
         .child(header(s, width))
-        .child(tabs(s))
         .child(menu(s))
+        .child(tabs(s))
         .child(panel)
 }
 
 fn page_transition(panel: El, key: &'static str) -> El {
+    use rune::AnimExt;
+    // Let outgoing text clear before the new labels become legible.
     panel
         .key(key)
         .transition(rune::Transition::opacity())
-        .transition_motion(rune::Spring::new(0.36, 0.), rune::Spring::new(0.36, 0.))
+        .transition_motion(
+            rune::Curve::tween(0.23, rune::Easing::EASE_IN_OUT).delay(0.035),
+            rune::Curve::tween(0.17, rune::Easing::EASE_IN_OUT),
+        )
 }

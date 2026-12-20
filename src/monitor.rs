@@ -410,9 +410,7 @@ impl Panel {
         };
         if self.in_lab() {
             let Some((peak, rms)) = s.level else {
-                return panel
-                    .center()
-                    .child(label("Pegel …", 15., 500., dim).key("audio-wait"));
+                return panel.child(label("USB  /  PEGEL", 12., 600., dim).key("audio-wait"));
             };
             let db = |v: f32| 20. * (v / 32768.).log10();
             let number = |v: f32| {

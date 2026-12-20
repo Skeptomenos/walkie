@@ -578,6 +578,77 @@ fn navigation_preserves_draft_and_modes() {
 }
 
 #[test]
+fn header_menus_share_the_row_above_the_tabs() {
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    let mut click = |x, y| {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..15 {
+            rt.frame(0.05);
+        }
+        (
+            rt.state.desktop.menu,
+            rt.state.desktop.page,
+            rt.state.desktop.profile,
+        )
+    };
+    assert_eq!(click(535., 28.), (1, 0, 0));
+    assert_eq!(click(648., 28.), (2, 0, 0));
+    assert_eq!(click(230., 78.), (0, 0, 1));
+    assert_eq!(click(648., 28.), (2, 0, 1));
+    assert_eq!(click(535., 28.), (1, 0, 1));
+    assert_eq!(click(535., 28.), (0, 0, 1));
+    assert_eq!(click(648., 28.), (2, 0, 1));
+    assert_eq!(click(230., 115.), (0, 1, 1));
+    assert_eq!(click(75., 78.), (0, 0, 1));
+}
+
+#[test]
+fn all_tab_directions_animate_and_allow_reversal() {
+    let mut rt = rune::Runtime::new(
+        State::default(),
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    // Visit each directed pair once, then reverse twice before settling.
+    for (i, tab) in [
+        1, 2, 3, 4, 0, 2, 4, 1, 3, 0, 3, 1, 4, 2, 0, 4, 3, 2, 1, 0, 1, 0, 1,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = DEFAULT_SIZE.0 * (tab as f32 + 0.5) / 5.;
+        rt.pointer_down(x, 80.);
+        rt.pointer_up(x, 80.);
+        rt.frame(0.016);
+        assert_eq!(rt.state.desktop.page, tab);
+        assert!(rt.animating(), "missing transition to tab {tab}");
+        for _ in 0..if i < 20 { 12 } else { 2 } {
+            rt.frame(0.05);
+        }
+    }
+    for _ in 0..24 {
+        rt.frame(0.05);
+    }
+    assert!(!rt.animating());
+    assert_eq!(rt.state.desktop.page, 1);
+}
+
+#[test]
 fn mic_icon_starts_and_releases_hex() {
     let mut rt = rune::Runtime::new(
         State::default(),

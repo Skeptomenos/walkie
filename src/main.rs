@@ -85,6 +85,7 @@ impl Lab {
 
 #[derive(Default)]
 struct State {
+    last_navigation: (usize, usize),
     desktop: controls::Desktop,
     battery_kind: battery::Kind,
     battery_menu: bool,
@@ -730,11 +731,15 @@ fn app() -> AppSpec<State> {
                 s.sensors.as_ref().and_then(monitor::Panel::twin),
                 std::time::Instant::now(),
             );
-            // Re-arming USB on the return to Mikrofon can share the tab click's
-            // commit. Don't turn that navigation into an instant update.
-            let was_armed = s.standby.is_some();
+            // Sensor, USB and worker events can share a commit with navigation.
+            // Only ordinary data refreshes should bypass the tab transition.
+            let navigation = (s.desktop.page, s.desktop.menu);
+            let navigating = navigation != s.last_navigation;
+            s.last_navigation = navigation;
             let sensor_change = s.sync_grip() || sensors || usb_change || lab_change || test_change;
-            if sensor_change && (was_armed || s.standby.is_none()) {
+            if navigating {
+                tx.animated();
+            } else if sensor_change {
                 tx.instant();
             }
             if let Some(rx) = &s.pending {
@@ -745,7 +750,9 @@ fn app() -> AppSpec<State> {
                 };
                 s.pending = None;
                 s.complete(event);
-                tx.instant();
+                if !navigating {
+                    tx.instant();
+                }
                 return true;
             }
             sensor_change

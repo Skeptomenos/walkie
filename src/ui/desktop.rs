@@ -136,7 +136,7 @@ pub(super) fn control_center(s: &State, width: f32) -> El {
 pub(super) fn labor(s: &State) -> El {
     let l = &s.lab_audio;
     let mut sheet = col().w_full().grow(1.).padding(14.).gap(9.);
-    let mut tools = row().items_center().w_full().gap(5.);
+    let mut tools = row().key("lab-tools").items_center().w_full().gap(5.);
     for (i, name) in ["Live", "Letzte Aufnahme", "Testsignal"]
         .into_iter()
         .enumerate()
@@ -378,6 +378,7 @@ pub(super) fn header(s: &State, width: f32) -> El {
     let d = &s.desktop;
     let mut bar = row().w_full().items_center().padding(12.).gap(6.).child(
         row()
+            .key("window-title")
             .items_center()
             .gap(6.)
             .hit()
@@ -386,6 +387,20 @@ pub(super) fn header(s: &State, width: f32) -> El {
             .child(rune::icon(MARK, 28.).color(ink()))
             .child(label("walkie", 30., 600., ink())),
     );
+    if d.page == 1 {
+        bar = bar.child(page_transition(
+            button(
+                if width < 700. { "Test" } else { "Testfeld" },
+                d.test,
+                |s| {
+                    s.desktop.clear_test();
+                    s.desktop.test = !s.desktop.test
+                },
+            )
+            .w(52.),
+            "test-toggle",
+        ));
+    }
     for (i, title) in [
         if s.raw {
             "Modus · RAW"
@@ -400,12 +415,22 @@ pub(super) fn header(s: &State, width: f32) -> El {
         let id = i + 1;
         bar = bar.child(
             col()
+                .key(if i == 0 {
+                    "mode-selector"
+                } else {
+                    "profile-selector"
+                })
                 .w(if i == 0 { 118. } else { 104. })
                 .gap(1.)
                 .child(
                     button(&format!("{title}  ⌄"), d.menu == id, move |s| {
                         s.battery_menu = false;
                         s.desktop.menu = if s.desktop.menu == id { 0 } else { id }
+                    })
+                    .key(if i == 0 {
+                        "toggle-mode"
+                    } else {
+                        "toggle-profile"
                     })
                     .w_full(),
                 )
@@ -425,20 +450,6 @@ pub(super) fn header(s: &State, width: f32) -> El {
             )
         }
     }
-    if d.page == 1 {
-        bar = bar.child(
-            button(
-                if width < 700. { "Test" } else { "Testfeld" },
-                d.test,
-                |s| {
-                    s.desktop.clear_test();
-                    s.desktop.test = !s.desktop.test
-                },
-            )
-            .key("test-toggle")
-            .w(52.),
-        );
-    }
     bar.child(
         col()
             .size(30., 32.)
@@ -454,6 +465,9 @@ pub(super) fn header(s: &State, width: f32) -> El {
             .child(label("−", 19., 500., ink())),
     )
 }
+const MENU_HEIGHT: f32 = 33.;
+const MENU_MOTION: rune::Spring = rune::Spring::new(0.34, 0.);
+
 pub(super) fn tabs(s: &State) -> El {
     let mut tabs = row().w_full().gap(1.).fill(ink());
     for (i, name) in [
@@ -479,6 +493,8 @@ pub(super) fn tabs(s: &State) -> El {
         );
     }
     col()
+        .key("tab-bar")
+        .motion(MENU_MOTION)
         .w_full()
         .fill(ink())
         .child(col().h(1.))
@@ -486,7 +502,14 @@ pub(super) fn tabs(s: &State) -> El {
         .child(col().h(1.))
 }
 pub(super) fn menu(s: &State) -> El {
-    let mut menu = row().w_full().gap(1.).fill(rgb(0xbcbeba));
+    use rune::{AnimExt, Curve, Easing, Transition};
+    // Keep the tab bar on one track, even when switching directly between menus.
+    let drawer = col()
+        .key("header-drawer")
+        .w_full()
+        .clip_y()
+        .motion(MENU_MOTION);
+    let mut menu = row().w_full().h(MENU_HEIGHT).gap(1.).fill(rgb(0xbcbeba));
     match s.desktop.menu {
         1 => {
             for (i, name) in ["Text · Hex", "RAW · WAV", "Debug"].iter().enumerate() {
@@ -514,9 +537,23 @@ pub(super) fn menu(s: &State) -> El {
                     menu.child(button(name, s.desktop.profile == i, move |s| s.profile(i)).grow(1.))
             }
         }
-        _ => return col().h(0.),
+        _ => return drawer.h(0.),
     }
-    menu
+    let key = if s.desktop.menu == 1 {
+        "mode-options"
+    } else {
+        "profile-options"
+    };
+    // The two lists have different column widths. Clear the first set of
+    // labels before revealing the next one in the same space.
+    drawer.h(MENU_HEIGHT).child(
+        menu.key(key)
+            .transition(Transition::opacity())
+            .transition_motion(
+                Curve::tween(0.14, Easing::EASE_OUT).delay(0.12),
+                Curve::tween(0.08, Easing::EASE_OUT),
+            ),
+    )
 }
 fn twin(s: &State) -> monitor::Twin {
     s.twin(
@@ -555,7 +592,7 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
         drawer = drawer.h(36.).center().child(battery_options(s, ink()));
     }
     stage = stage.child(info).child(drawer);
-    let extra = if s.desktop.menu != 0 { 34. } else { 0. };
+    let extra = if s.desktop.menu != 0 { MENU_HEIGHT } else { 0. };
     let mut scale = ((w - 36.) / 329.)
         .min((h - 272. - extra) / 121.)
         .clamp(1., 2.8);
