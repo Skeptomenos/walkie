@@ -9,6 +9,37 @@ const PITCH: f32 = 3.;
 const WIDTH: f32 = 162.;
 
 #[derive(Clone, Copy, Default, PartialEq)]
+pub enum Style {
+    #[default]
+    Matrix,
+    Lab,
+}
+
+impl Style {
+    fn path() -> std::io::Result<std::path::PathBuf> {
+        Ok(std::env::home_dir()
+            .ok_or_else(|| std::io::Error::other("HOME"))?
+            .join("Library/Application Support/Walkie/indicator"))
+    }
+
+    pub fn load() -> Self {
+        match Self::path().and_then(std::fs::read_to_string).as_deref() {
+            Ok("lab") => Self::Lab,
+            _ => Self::Matrix,
+        }
+    }
+
+    pub fn save(self) -> std::io::Result<()> {
+        if cfg!(test) || std::env::args().skip(1).any(|a| a.starts_with("--")) {
+            return Ok(());
+        }
+        let path = Self::path()?;
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, if self == Self::Lab { "lab" } else { "matrix" })
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
 pub enum Mode {
     #[default]
     Off,
@@ -20,6 +51,9 @@ pub enum Mode {
 
 #[derive(Default)]
 pub struct Indicator {
+    pub style: Style,
+    peaks: [u16; 32],
+    usb: bool,
     mode: Mode,
     lang: Language,
     previous: Option<f64>,
@@ -43,6 +77,7 @@ impl Indicator {
             };
             *self = Self {
                 open,
+                style: self.style,
                 ..Default::default()
             };
         }
@@ -57,6 +92,9 @@ impl Indicator {
     }
 
     pub fn peak(&mut self, peak: u16) {
+        self.usb = true;
+        self.peaks.rotate_left(1);
+        self.peaks[31] = peak;
         // The EP sends one peak per 34 ms. A quiet voice should still be legible.
         let db = 20. * (f32::from(peak.max(1)) / 32768.).log10();
         self.target = ((db + 66.) / 48.).clamp(0., 1.);
@@ -161,7 +199,8 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
         Mode::Processing | Mode::Closing => "Walkie · Hex …",
     };
     let p = if reduced { 1. } else { s.open };
-    let width = 32. + (WIDTH - 32.) * (p * p * (3. - 2. * p));
+    let full = if s.style == Style::Lab { 208. } else { WIDTH };
+    let width = 32. + (full - 32.) * (p * p * (3. - 2. * p));
     let mut panel = face(width).label(s.lang.text(message)).child(
         lamp(if s.mode == Mode::Recording {
             orange
@@ -172,6 +211,59 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
     );
     if width > 40. {
         panel = panel.child(col().absolute(24., 6.).size(1., 22.).fill(rgb(0x484944)));
+    }
+    if s.style == Style::Lab {
+        let peak = *s.peaks[26..].iter().max().unwrap();
+        let db = |v: u16| 20. * (f32::from(v) / 32768.).log10();
+        let reading = match s.mode {
+            Mode::Processing | Mode::Closing => "HEX".into(),
+            _ if !s.usb => "REC".into(),
+            _ if peak >= 32767 => "CLIP".into(),
+            _ if peak == 0 => "−∞".into(),
+            _ => format!("{:.1}", db(peak)),
+        };
+        let dim = rgb(0xadafa8);
+        if width > 82. {
+            let unit = if s.usb && s.mode == Mode::Recording {
+                "dBFS"
+            } else {
+                "WALKIE"
+            };
+            panel = panel.child(
+                col()
+                    .absolute(32., 0.)
+                    .size(41., 34.)
+                    .center()
+                    .child(label(
+                        &reading,
+                        14.,
+                        600.,
+                        if reading == "CLIP" {
+                            rgb(0xff4433)
+                        } else {
+                            ivory
+                        },
+                    ))
+                    .child(label(unit, 9., 550., dim)),
+            );
+        }
+        for (i, &sample) in s.peaks.iter().enumerate() {
+            let x = 79. + i as f32 * 3.8;
+            if x + 9. > width {
+                break;
+            }
+            let level = ((db(sample) + 80.) / 80.).clamp(0., 1.);
+            let h = if reduced { 1. } else { (level * 24.).max(1.) };
+            let color = if sample >= 32767 {
+                rgb(0xff4433)
+            } else if level > 0.15 {
+                orange
+            } else {
+                rgb(0x71736d)
+            };
+            panel = panel.child(col().absolute(x, 17. - h / 2.).size(2.8, h).fill(color));
+        }
+        return root.child(case(width).child(panel));
     }
     let off = rgb(0x353632);
     let half = (width - 36.) * 0.5;
@@ -214,6 +306,22 @@ pub fn display(s: &Indicator, reduced: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lab_retains_style_but_resets_levels_between_takes() {
+        let mut s = Indicator {
+            style: Style::Lab,
+            ..Default::default()
+        };
+        s.set(Mode::Recording, Language::German);
+        s.peak(32767);
+        s.peak(0);
+        s.set(Mode::Processing, Language::German);
+        assert_eq!(s.peaks[30], 32767);
+        s.set(Mode::Recording, Language::German);
+        assert!(s.style == Style::Lab && !s.usb);
+        assert_eq!(s.peaks, [0; 32]);
+    }
 
     #[test]
     fn speech_splits_the_line_and_reduced_motion_keeps_it_still() {

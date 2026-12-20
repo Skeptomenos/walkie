@@ -71,7 +71,7 @@ Version 0.2.0 uses **A / S / D**. Older screenshots show **O / W / G** respectiv
 - **D · Send** — submit the reviewed draft to the selected session. Check the project and title first.
 - **Esc · Discard** — close the picker or discard a draft.
 
-The top-center indicator lights up orange during recording. The two dotted traces respond to the USB microphone level. A white light marks Hex processing. Reduce Motion keeps the matrix still.
+The top-center indicator lights up orange during recording and white during Hex processing. In **Settings → Recording indicator**, choose **Dot matrix** (two animated traces) or **Audio Lab** (USB peak history and a recent peak in dBFS). Walkie remembers the choice locally. Reduce Motion keeps the plot still.
 
 Away from the window, try holding **Control + Option + Shift + R**. This shortcut shows the recording light without USB levels. Return to Walkie to review the draft. If you recorded locally, discard it and select a session before recording again.
 

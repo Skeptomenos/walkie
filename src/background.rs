@@ -14,6 +14,7 @@ const SHORTCUT: &str = "ctrl+alt+shift+r";
 
 #[derive(Default)]
 pub(super) struct Background {
+    pub style: indicator::Style,
     indicator: Option<OverlayHandle<Indicator>>,
     clear_at: Option<Instant>,
     pub(super) active: bool,
@@ -41,8 +42,12 @@ impl Background {
 
     fn show(&mut self, lang: Language, mode: Mode) {
         self.clear_at = None;
+        let style = self.style;
         if let Some(hud) = &self.indicator {
             hud.update(move |s, tx| {
+                if mode == Mode::Recording {
+                    s.style = style;
+                }
                 s.set(mode, lang);
                 tx.wake_after(Duration::ZERO);
             });

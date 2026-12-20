@@ -832,6 +832,29 @@ pub(super) fn settings(s: &State) -> El {
                 .w(90.),
         );
     }
+    use crate::indicator::Style;
+    let mut styles = row()
+        .w_full()
+        .items_center()
+        .gap(2.)
+        .child(label(lang.text("Aufnahmeanzeige"), 15., 550., ink()))
+        .child(space());
+    for (style, name, key) in [
+        (Style::Matrix, "Punktmatrix", "indicator-matrix"),
+        (Style::Lab, "Audio-Labor", "indicator-lab"),
+    ] {
+        styles = styles.child(
+            button(lang.text(name), s.background.style == style, move |s| {
+                if style.save().is_ok() {
+                    s.background.style = style;
+                } else {
+                    s.message = "Anzeige nicht gespeichert".into();
+                }
+            })
+            .key(key)
+            .w(105.),
+        );
+    }
     let mut sheet = col()
         .w_full()
         .grow(1.)
@@ -843,6 +866,8 @@ pub(super) fn settings(s: &State) -> El {
         .child(label(lang.text("Einstellungen"), 22., 500., ink()))
         .child(line())
         .child(languages)
+        .child(line())
+        .child(styles)
         .child(line())
         .child(
             row()

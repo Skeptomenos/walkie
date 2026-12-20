@@ -785,6 +785,7 @@ fn app() -> AppSpec<State> {
             if !cfg!(test) && !std::env::args().skip(1).any(|a| a.starts_with("--")) {
                 s.desktop.load();
                 s.desktop.language = Language::load();
+                s.background.style = indicator::Style::load();
                 // An accessory app may launch behind another app without ever
                 // receiving a focus-loss event. Wait for a native focus gain.
                 s.background.unfocused = true;
