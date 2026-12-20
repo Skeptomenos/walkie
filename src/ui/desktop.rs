@@ -175,11 +175,10 @@ pub(super) fn control_center(s: &State, width: f32) -> El {
         .child(library)
 }
 
-pub(super) fn labor(s: &State) -> El {
+pub(super) fn lab_tools(s: &State) -> El {
     let l = &s.lab_audio;
     let lang = s.desktop.language;
-    let mut sheet = col().w_full().grow(1.).padding(14.).gap(9.);
-    let mut tools = row().key("lab-tools").items_center().w_full().gap(5.);
+    let mut tools = row().items_center().w_full().gap(5.);
     for (i, name) in ["Live", "Letzte Aufnahme", "Testsignal"]
         .into_iter()
         .enumerate()
@@ -200,22 +199,23 @@ pub(super) fn labor(s: &State) -> El {
             .w([52., 128., 89.][i]),
         );
     }
-    sheet = sheet.child(
-        tools
-            .child(space())
-            .child(button("Debug", s.debug, |s| s.toggle_mode(false)).w(62.))
-            .child(
-                button(
-                    lang.text(if l.enabled { "RAM an" } else { "RAM aus" }),
-                    l.enabled,
-                    |s| s.lab_action("p"),
-                )
-                .w(75.),
-            ),
-    );
-    if !l.playback_view {
-        return sheet.child(s.sensors.as_ref().map_or_else(col, |p| p.display(lang)));
-    }
+    tools
+        .child(space())
+        .child(button("Debug", s.debug, |s| s.toggle_mode(false)).w(62.))
+        .child(
+            button(
+                lang.text(if l.enabled { "RAM an" } else { "RAM aus" }),
+                l.enabled,
+                |s| s.lab_action("p"),
+            )
+            .w(75.),
+        )
+}
+
+pub(super) fn lab_clip(s: &State) -> El {
+    let l = &s.lab_audio;
+    let lang = s.desktop.language;
+    let mut sheet = col().w_full().grow(1.).gap(9.);
     let peaks = if s.desktop.signal {
         (0..96)
             .map(|i| {
@@ -698,7 +698,7 @@ pub(super) fn home(s: &State, status: &str, draft: &str, w: f32, h: f32, recordi
     let mut strip = col()
         .key("display")
         .w_full()
-        .h(100.)
+        .h(TRANSCRIPT_HEIGHT)
         .padding(12.)
         .gap(6.)
         .fill(rgb(0x222320));

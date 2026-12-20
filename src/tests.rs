@@ -613,6 +613,61 @@ fn header_menus_share_the_row_above_the_tabs() {
 }
 
 #[test]
+fn live_lab_keeps_the_shared_display_dark_and_fades_in_gradually() {
+    let mut rt = rune::Runtime::new(
+        State {
+            sensors: Some(monitor::Panel::demo()),
+            ..Default::default()
+        },
+        view,
+        DEFAULT_SIZE,
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for (from, to) in [(0, 2), (2, 0), (0, 2), (2, 4), (4, 2)] {
+        let x = DEFAULT_SIZE.0 * (to as f32 + 0.5) / 5.;
+        rt.pointer_down(x, 80.);
+        rt.pointer_up(x, 80.);
+        let mut previous = 0.;
+        for frame in 0..30 {
+            rt.frame(1. / 60.);
+            let elements = rt.elements();
+            let opacity = |key| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+                    .opacity
+            };
+            if from != 4 && to != 4 {
+                assert!(opacity("display-backing") > 0.99);
+            }
+            if to == 2 {
+                let current = opacity("monitor");
+                if frame < 8 {
+                    assert!(opacity("lab-tools") < 0.01 && opacity("audio-content") < 0.01);
+                }
+                if frame == 29 {
+                    assert!(opacity("lab-tools") > 0.99 && opacity("audio-content") > 0.99);
+                }
+                assert!(
+                    (previous..=previous + 0.10).contains(&current),
+                    "{from} → {to}: {previous} to {current}"
+                );
+                previous = current;
+            }
+        }
+        assert_eq!(rt.state.desktop.page, to);
+        if to == 2 {
+            assert!(previous > 0.99);
+        }
+    }
+}
+
+#[test]
 fn all_tab_directions_animate_and_allow_reversal() {
     let mut rt = rune::Runtime::new(
         State::default(),

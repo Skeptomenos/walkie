@@ -388,13 +388,7 @@ impl Panel {
     pub fn display(&self, lang: crate::Language) -> El {
         let orange = rgb(0xff7235);
         let dim = rgb(0xc3c6bc);
-        let panel = col()
-            .key("monitor")
-            .grow(1.)
-            .w_full()
-            .radius(2.)
-            .padding(16.)
-            .fill(rgb(0x242522));
+        let panel = col().grow(1.).w_full().padding(16.);
         // Keep the enclosure moving, but never morph the FX row into a
         // centered status message or a live audio measurement.
         let Some(s) = self.values.sample else {

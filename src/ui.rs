@@ -584,6 +584,11 @@ fn waveform(s: &State, orange: Color) -> El {
 
 mod desktop;
 use desktop::*;
+const TRANSCRIPT_HEIGHT: f32 = 100.;
+const LAB_INSET: f32 = 14.;
+const LAB_GAP: f32 = 9.;
+const LAB_TOOL_HEIGHT: f32 = 33.;
+
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let muted = rgb(0xc3c6bc);
@@ -613,7 +618,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Phase::Sending(_, body) => ("Sende …", body.as_str()),
     };
     let preview = col().key("preview").w_full().grow(1.).min_h(0.);
-    let preview = if s.choosing && !s.pressed("s") && matches!(s.phase, Phase::Idle) {
+    let choosing = s.choosing && !s.pressed("s") && matches!(s.phase, Phase::Idle);
+    let preview = if choosing {
         let mut items = preview
             .fill(rgb(0x242522))
             .padding(12.)
@@ -657,27 +663,58 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         home(s, status, draft, width, height, recording)
     };
+    // Keep toolbars separate so they clear before the next heading appears,
+    // while the large, dark display can change brightness more gradually.
+    let body = col().key("body").w_full().grow(1.).min_h(0.);
     let panel = match s.desktop.page {
-        1 => page_transition(control_center(s, width), "control-center"),
-        2 if s.lab_audio.playback_view => page_transition(labor(s), "clip-page"),
-        2 => page_transition(labor(s), "monitor-page"),
-        3 => page_transition(
-            s.sensors.as_ref().map_or_else(col, |p| {
-                col()
-                    .w_full()
-                    .grow(1.)
-                    .padding(14.)
+        1 => body.child(page_transition(control_center(s, width), "control-center")),
+        2 => {
+            let sheet = body
+                .padding(LAB_INSET)
+                .gap(LAB_GAP)
+                .child(lab_transition(lab_tools(s).h(LAB_TOOL_HEIGHT), "lab-tools"));
+            if s.lab_audio.playback_view {
+                sheet.child(page_transition(lab_clip(s), "clip-page"))
+            } else if let Some(p) = &s.sensors {
+                let edge = Some(LAB_INSET);
+                sheet
+                    .child(monitor_background().pin(
+                        edge,
+                        Some(LAB_INSET + LAB_TOOL_HEIGHT + LAB_GAP),
+                        edge,
+                        edge,
+                    ))
+                    .child(lab_transition(
+                        p.display(s.desktop.language),
+                        "audio-content",
+                    ))
+            } else {
+                sheet
+            }
+        }
+        3 => {
+            if let Some(p) = &s.sensors {
+                body.padding(LAB_INSET)
                     .gap(12.)
-                    .child(p.display(s.desktop.language))
+                    .child(monitor_background().w_full().grow(1.).child(lab_transition(
+                        p.display(s.desktop.language),
+                        "sensor-content",
+                    )))
                     .child(page_transition(
                         p.buttons(s.desktop.language),
                         "sensor-buttons",
                     ))
-            }),
-            "monitor-page",
-        ),
-        4 => page_transition(settings(s), "settings-page"),
-        _ => page_transition(preview, "microphone-page"),
+            } else {
+                body
+            }
+        }
+        4 => body.child(page_transition(settings(s), "settings-page")),
+        _ => body.child(page_transition(preview, "microphone-page")),
+    };
+    let display = match s.desktop.page {
+        0 => !choosing,
+        2 => !s.lab_audio.playback_view && s.sensors.is_some(),
+        _ => false,
     };
     col()
         .key("walkie")
@@ -702,20 +739,66 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             }
         })
+        .child(display_backing(width, height, display))
         .child(header(s, width))
         .child(menu(s))
         .child(tabs(s))
         .child(panel)
 }
 
+// Keep the intersection of the transcript and live meter dark while their
+// contents crossfade. Stay inside the meter's rounded bottom corners.
+fn display_backing(width: f32, height: f32, visible: bool) -> El {
+    use rune::{AnimExt, Curve, Easing};
+    // On other routes, change the backing while the display covers it.
+    let fade = if visible {
+        Curve::tween(0.12, Easing::EASE_IN).delay(0.215)
+    } else {
+        Curve::tween(0.06, Easing::EASE_OUT).into()
+    };
+    col()
+        .key("display-backing")
+        .absolute(LAB_INSET, height - TRANSCRIPT_HEIGHT)
+        .size(width - 2. * LAB_INSET, TRANSCRIPT_HEIGHT - LAB_INSET)
+        .radius(5.)
+        .fill(rgb(0x242522))
+        .opacity(if visible { 1. } else { 0. })
+        .opacity_motion(fade)
+}
+
+fn monitor_background() -> El {
+    // The meter changes most of the window's luminance. Spread that change
+    // evenly, with short ramps at both ends. The two instrument tabs share it.
+    let fade = rune::Curve::tween(0.34, rune::Easing::cubic(0.24, 0., 0.76, 1.));
+    col()
+        .key("monitor")
+        .radius(2.)
+        .fill(rgb(0x242522))
+        .transition(rune::Transition::opacity())
+        .transition_motion(fade, fade)
+}
+
+// Lab controls and readings occupy the same lines as the settings headings.
+// Change them near the midpoint of the display fade, with no text travel.
+fn lab_transition(panel: El, key: &'static str) -> El {
+    use rune::{AnimExt, Curve, Easing};
+    panel
+        .key(key)
+        .transition(rune::Transition::opacity())
+        .transition_motion(
+            Curve::tween(0.17, Easing::EASE_IN_OUT).delay(0.15),
+            Curve::tween(0.085, Easing::EASE_IN_OUT),
+        )
+}
+
 fn page_transition(panel: El, key: &'static str) -> El {
-    use rune::AnimExt;
+    use rune::{AnimExt, Curve, Easing};
     // Let outgoing text clear before the new labels become legible.
     panel
         .key(key)
         .transition(rune::Transition::opacity())
         .transition_motion(
-            rune::Curve::tween(0.23, rune::Easing::EASE_IN_OUT).delay(0.035),
-            rune::Curve::tween(0.17, rune::Easing::EASE_IN_OUT),
+            Curve::tween(0.23, Easing::EASE_IN_OUT).delay(0.035),
+            Curve::tween(0.17, Easing::EASE_IN_OUT),
         )
 }
