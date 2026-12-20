@@ -2,9 +2,9 @@
 
 # Walkie
 
-Hold a key, talk through a change, then read the prompt before it goes to your coding agent. Walkie is a small macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. You choose the [OpenCode](https://opencode.ai/) session **before** you speak.
+Walkie is a macOS menu bar app built in Rust with [Rune](https://github.com/anomalyco/rune). Squeeze the EP-2350 grip, speak, then release to insert text at the cursor in a supported editor. [Hex](https://github.com/anomalyco/hex) transcribes your voice locally. Audio and controls travel over one USB-C cable.
 
-**Preview 0.2.0.** Squeeze the EP-2350 grip to dictate over one USB-C cable, or hold Space to use your Mac’s microphone. Review the draft in Walkie before sending. Live session delivery and the global shortcut still need testing.
+**Preview 0.2.1.** Grip dictation never presses Return. In the Standard profile, pressing the orange side button once sends Return and may submit the text. To review a draft in Walkie, choose an [OpenCode](https://opencode.ai/) session before speaking and keep the Microphone tab focused. Live session delivery and the global shortcut still need testing.
 
 <p align="center">
   <img src="docs/images/idle.png" width="46%" alt="Walkie in local mode, showing the FX-MIC and three controls">
@@ -12,13 +12,13 @@ Hold a key, talk through a change, then read the prompt before it goes to your c
   <img src="docs/images/draft.png" width="46%" alt="A sample prompt ready for review in Walkie">
 </p>
 
-*The same display before and after dictation. The laptop icon means local preview. In these German screenshots, “Entwurf” means draft.*
+*Earlier preview before and after dictation. The laptop icon means local preview. “Entwurf” means draft.*
 
 ## Try your first recording
 
-**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.0), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
+**Apple Silicon:** [Download Walkie for macOS](https://github.com/Skeptomenos/walkie/releases/tag/v0.2.1), unzip it, move **Walkie.app** to Applications and double-click it. Install and start [Hex](https://github.com/anomalyco/hex) first for dictation. The USB monitor works without Hex.
 
-### Background dictation (development build)
+### Background dictation
 
 1. Connect the EP-2350 by USB-C and start Hex. Choose **Text** in Walkie.
 2. In **Settings → Background dictation**, click **Allow …** and enable Walkie under **System Settings → Privacy & Security → Accessibility**. This gives Walkie permission to insert text in other apps.
@@ -37,7 +37,7 @@ The recording indicator dropdown previews all styles with synthetic peaks. Openi
 
 If Walkie detects a change, lacks permission or cannot confirm insertion, open **Microphone → Background draft**. Check the field before copying: an unconfirmed write may have succeeded. **Copy** copies all recovered takes; **Discard** clears them. They stay in memory until discarded or the app quits, separate from the session draft. Switching apps leaves Debug and the lab buffer as configured. Hiding with **−** cancels an active window recording and disables both. RAW recording requires Walkie to have focus.
 
-### Development UI
+### Controls and settings
 
 Go to **Einstellungen → Sprache** to switch between **Deutsch** (default) and **English**. Walkie remembers the interface language on this Mac. The setting leaves the Hex transcription language unchanged.
 
@@ -52,13 +52,13 @@ The **Standard** profile uses these defaults:
 **Hardware limitation under investigation:** On the tested EP-2350, both USB channels stayed at the idle noise floor with the grip released. The LED pattern confirms a running stream only. If the grip stays open and the peak never rises above 8 in the first two seconds, Walkie stops with a warning. Hold the grip throughout speech for reliable dictation.
 - **White:** remove the last verifiable Walkie insertion. If the editor or text has changed, Walkie may refuse the operation. It never issues a general Command-Z.
 - **Gray:** insert the last transcript without recording again.
-- **Hold gray for at least 520 ms and release:** start hands-free USB recording. Alternatively, tap gray while holding the grip and then release the grip. Press gray again, squeeze the grip again or click **Stop** in the Microphone view to finish. Walkie inserts the text once after processing. **Continuous** is assignable to any side button. During hands-free recording the initiating button acts as Stop.
+- **Hold gray for at least 520 ms and release:** start the experimental continuous USB stream. Alternatively, tap gray while holding the grip. Press gray again or click **Stop** in the Microphone view to finish. Walkie inserts the text once after processing. **Continuous** is assignable to any side button.
 
 Single and double presses are distinguished over 280 ms. During recording, the **While dictating** assignment takes priority. The action library also includes paragraph, Tab, Escape, select all, space, copy, next profile, previous profile and unassigned. Paragraph inserts a newline directly. Copy uses the current selection in an external editor. Key events target the checked app and require Accessibility permission. In Walkie’s Microphone view the buttons act on the local draft; Send uses its locked personal OpenCode destination. Escape cancels an active USB take. For undo, Walkie keeps the last insertion and, for OpenCode, its prior text in memory until replaced or cleared.
 
 In **Audio Lab**, use **Test signal** to preview clipping. With a buffered USB take, choose **Last recording** and compare the original against adaptive or fixed gain (0–12 dB) using Hex A/B. Gain affects only the comparison. WAV export preserves the original.
 
-In the development build, hold the microphone icon beside the orange lever to dictate with Hex’s default input. Use the physical grip for USB audio. Click the battery icon to select Alkaline or NiMH. Walkie remembers the selection locally. Unknown shows the combined AAA voltage only. The bars and low-voltage warning are provisional estimates from unloaded readings on USB. Hover for voltage. Three consecutive critical readings trigger a warning. The thresholds have not been calibrated against battery discharge tests.
+Hold the microphone icon beside the orange lever to dictate with Hex’s default input. Use the physical grip for USB audio. Click the battery icon to select Alkaline or NiMH. Walkie remembers the selection locally. Unknown shows the combined AAA voltage only. The bars and low-voltage warning are provisional estimates from unloaded readings on USB. Hover for voltage. Three consecutive critical readings trigger a warning. The thresholds have not been calibrated against battery discharge tests.
 
 ### Build from source
 
@@ -80,7 +80,7 @@ The **−** hides the window. Click the microphone in the menu bar to bring it b
 
 For delivery, Walkie expects the OpenCode CLI at `~/.local/bin/opencode` with a running service that supports `opencode api`. Discovery is limited to `~/workspace/personal`, including nested Git repositories and worktrees. It skips archived sessions and child sessions. If the directory is absent, Walkie stays in local preview.
 
-Version 0.2.0 uses **A / S / D**. Older screenshots show **O / W / G** respectively.
+Use **A / S / D**. Older screenshots show **O / W / G** respectively.
 
 - **A · Refresh** — scan for sessions. Large workspaces can take a while.
 - **S · Session** — cycle through destinations, or click the session title and pick a row.
@@ -98,13 +98,13 @@ Away from the window, try holding **Control + Option + Shift + R**. This shortcu
 
 Connect one EP-2350 running firmware 1.1.2 with a USB-C data cable. Close any other serial monitor. The microphone illustration mirrors grip travel, side buttons and both LED banks. Walkie reconnects automatically. Click the pulse icon or press **M** for details. Press **M** or **Esc** to return.
 
-The development build keeps the device’s MicroPython console open for sensor queries while hidden. Quit Walkie to release the port. It installs no files. The dots show FX and sample slot selections. The meters show grip position and shake intensity, with the highest shake reading since opening. X, Y and Z are raw accelerometer readings. The bottom row mirrors button presses. The last release shows the approximate hold time in milliseconds. Very short taps may fall between samples.
+Walkie keeps the device’s MicroPython console open for sensor queries while hidden. Quit Walkie to release the port. It installs no files on the device. The dots show FX and sample slot selections. The meters show grip position and shake intensity, with the highest shake reading since opening. X, Y and Z are raw accelerometer readings. The bottom row mirrors button presses. The last release shows the approximate hold time in milliseconds. Very short taps may fall between samples.
 
 Recording and sending are disabled in this view. The hardware’s own effects and sample playback remain active.
 
 ### USB grip dictation (experimental)
 
-In the development build, the orange bars below the microphone show the last 1.8 seconds of USB peak levels while recording. The number shows the highest peak over roughly 200 ms. White bars and **CLIP** indicate overload. The same strip stays visible while you append to a draft.
+The orange bars below the microphone show the last 1.8 seconds of USB peak levels while recording. The number shows the highest peak over roughly 200 ms. White bars and **CLIP** indicate overload. The same strip stays visible while you append to a draft.
 
 When Walkie has focus on the Microphone tab, the grip is ready automatically after USB setup. Squeeze past 30%, speak, and release fully. The first squeeze locks the selected destination. When **Griff · Weiterreden** appears, squeeze again to append. **Esc** during recording cancels that take and preserves earlier text. Release the grip fully. **Esc** while reviewing discards the draft. **D** sends it. Other tabs pause grip dictation while Walkie has focus. Space still uses Hex's regular input.
 
@@ -116,7 +116,7 @@ The experimental reader runs in RAM on firmware 1.1.2 and temporarily changes au
 
 ### USB audio lab
 
-Development build: press **L**, then **P** to opt into a one-take RAM buffer. Press **L** again to return to grip dictation. After recording, reopen the lab even with a draft present. **V** compares the original with an adaptively boosted copy (up to +12 dB) through the local Hex segment API. The comparison never replaces the draft. **W** explicitly exports the original WAV and basic JSON metadata to `~/Library/Application Support/Walkie/Debug`. The normal DBG and RAW file settings are independent.
+Press **L**, then **P** to opt into a one-take RAM buffer. Press **L** again to return to grip dictation. After recording, reopen the lab even with a draft present. **V** compares the original with an adaptively boosted copy (up to +12 dB) through the local Hex segment API. The comparison never replaces the draft. **W** explicitly exports the original WAV and basic JSON metadata to `~/Library/Application Support/Walkie/Debug`. The normal DBG and RAW file settings are independent.
 
 The buffer starts off. A completed USB take replaces the previous one; RAW clears it. Press **P** again or hide/close the window to clear the buffer and report. An in-progress comparison or requested export may finish. Existing files remain on disk.
 
@@ -149,7 +149,7 @@ Walkie limits each OpenCode CLI call to 15 seconds. If a send times out, check t
 bash macos/check.sh
 ```
 
-Packaging runs these checks automatically. The tests use fixtures. For a live check, squeeze the grip, dictate, release, and confirm a second take appends to the same draft. Then start a hands-free take and verify speech on both sides of the one-minute mark. Test Return only in a disposable local editor.
+Packaging runs these checks automatically. The tests use fixtures. For a live check, squeeze the grip, dictate, release, and confirm a second take appends to the same draft. Then hold the grip for over a minute and verify speech on both sides of the one-minute mark. Test Return only in a disposable local editor.
 
 ```sh
 bash macos/package.sh
