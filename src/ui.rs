@@ -247,7 +247,10 @@ fn microphone(s: &State, twin: monitor::Twin, orange: Color, [top, bottom]: [boo
                 ));
         }
     }
-    mic = mic.child(front);
+    // Only the hardware travels. Each page owns its own labels and hit areas.
+    mic = col()
+        .size(102., 121.)
+        .child(mic.child(front).matched("fx-mic"));
     for (i, key) in s.desktop.keys().into_iter().enumerate() {
         let y = [19.5, 47.5, 94.5][i];
         let button = if control {
@@ -591,7 +594,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         home(s, status, draft, width, height, recording)
     };
     let panel = match s.desktop.page {
-        1 => control_center(s, width),
+        1 => page_transition(control_center(s, width), "control-center"),
         2 => labor(s),
         3 => s.sensors.as_ref().map_or_else(col, |p| {
             col()
@@ -603,7 +606,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(p.buttons())
         }),
         4 => settings(s),
-        _ => preview,
+        _ => page_transition(preview, "microphone-page"),
     };
     col()
         .key("walkie")
@@ -632,4 +635,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(tabs(s))
         .child(menu(s))
         .child(panel)
+}
+
+fn page_transition(panel: El, key: &'static str) -> El {
+    panel
+        .key(key)
+        .transition(rune::Transition::opacity())
+        .transition_motion(rune::Spring::new(0.36, 0.), rune::Spring::new(0.36, 0.))
 }

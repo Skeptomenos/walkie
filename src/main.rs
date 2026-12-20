@@ -730,8 +730,11 @@ fn app() -> AppSpec<State> {
                 s.sensors.as_ref().and_then(monitor::Panel::twin),
                 std::time::Instant::now(),
             );
+            // Re-arming USB on the return to Mikrofon can share the tab click's
+            // commit. Don't turn that navigation into an instant update.
+            let was_armed = s.standby.is_some();
             let sensor_change = s.sync_grip() || sensors || usb_change || lab_change || test_change;
-            if sensor_change {
+            if sensor_change && (was_armed || s.standby.is_none()) {
                 tx.instant();
             }
             if let Some(rx) = &s.pending {

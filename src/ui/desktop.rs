@@ -2,13 +2,14 @@ use super::*;
 use controls::{ACTIONS, GESTURES, PROFILES};
 pub(super) fn control_center(s: &State, width: f32) -> El {
     let d = &s.desktop;
-    let mut gestures = row().w_full().gap(1.).fill(rgb(0xbcbeba));
+    let mut gestures = row().key("gestures").w_full().gap(1.).fill(rgb(0xbcbeba));
     for (i, name) in GESTURES.iter().enumerate() {
         gestures = gestures.child(
             button(name, d.gesture == i, move |s| {
                 s.desktop.gesture = i;
                 s.desktop.selected = None
             })
+            .key(format!("gesture-{i}"))
             .grow(1.),
         );
     }
@@ -418,6 +419,7 @@ pub(super) fn header(s: &State, width: f32) -> El {
         if i == 0 && s.debug {
             bar = bar.child(
                 button("DBG", false, |s| s.toggle_mode(false))
+                    .key("debug-toggle")
                     .w(40.)
                     .fill(accent()),
             )
@@ -433,6 +435,7 @@ pub(super) fn header(s: &State, width: f32) -> El {
                     s.desktop.test = !s.desktop.test
                 },
             )
+            .key("test-toggle")
             .w(52.),
         );
     }
@@ -464,7 +467,11 @@ pub(super) fn tabs(s: &State) -> El {
     .enumerate()
     {
         tabs = tabs.child(
-            button(name, i == s.desktop.page, move |s| s.navigate(i))
+            button(name, i == s.desktop.page, |_| {})
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.navigate(i);
+                    tx.animated();
+                })
                 .key(format!("tab-{i}"))
                 .w(1.)
                 .grow(1.)
