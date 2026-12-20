@@ -327,7 +327,11 @@ impl Background {
             }
             audio::Output::Transcript(Err(error)) => {
                 *message = error;
-                "Fehler · Walkie öffnen"
+                match message.as_str() {
+                    "USB-Aussetzer · bitte wiederholen" => "USB-Aussetzer · bitte wiederholen",
+                    "Zu kurz oder stumm · Regler prüfen" => "Zu kurz oder stumm · Regler prüfen",
+                    _ => "Fehler · Walkie öffnen",
+                }
             }
             _ => {
                 *message = "Keine Sprache erkannt".into();

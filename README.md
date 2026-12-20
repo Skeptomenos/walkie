@@ -118,6 +118,8 @@ After USB setup, squeeze past 30%, speak, and release fully. The first squeeze l
 
 USB takes have no fixed duration. Audio stays in RAM until Stop (about 405 MB per hour before optional lab and debug copies). Available memory limits recording time. Long takes are split for Hex near quiet passages without dropping samples. Transcription starts after Stop. USB inactivity and per-request Hex timeouts still guard against stalled devices or services. Exports exceeding the RIFF size field use RF64.
 
+Development builds pad up to two isolated 16-block timing gaps (~9.1 ms each) with silence for Hex only. Missing speech cannot be reconstructed. Other timing errors and packet sequence errors still block transcription. Debug JSON records the first 256 gap offsets in the original audio. Debug and RAW WAV files retain the received samples.
+
 The first USB attempt streams a WAV in memory to the running Hex desktop API with segment timestamps, Cohere Transcribe 2 and German. Enable **Timestamps in API transcripts** in Hex Labs. This requires `/opt/homebrew/bin/node` (20.3+), the installed model and the Hex SDK. For local debug builds run `npm ci --prefix macos/hex --ignore-scripts`; packaging installs the pinned SDK into the app using npm. The helper starts on demand and is reused. If unavailable, Walkie uses the Hex CLI and its selected model. Gain retries also use the CLI. Each CLI attempt removes its private temporary WAV when Hex returns.
 
 The experimental reader runs in RAM on firmware 1.1.2 and temporarily changes audio DMA routing. Avoid disconnecting or quitting during capture. If interrupted, release the grip and power-cycle the mic before retrying. No firmware or device files are installed.

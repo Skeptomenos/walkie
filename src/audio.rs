@@ -8,6 +8,7 @@ pub mod lab;
 pub(crate) struct Take {
     pub trim: u8,
     pub pcm: Vec<u8>,
+    pub gaps: Vec<(u64, u64, u32)>,
     pub metadata: Option<serde_json::Value>,
     pub rejected: Option<&'static str>,
 }
@@ -58,6 +59,37 @@ pub struct Completed {
     pub debug_failed: bool,
 }
 
+fn hex_pcm<'a>(original: &'a [u8], gaps: &[(u64, u64, u32)]) -> std::borrow::Cow<'a, [u8]> {
+    if gaps.is_empty() {
+        return std::borrow::Cow::Borrowed(original);
+    }
+    let mut pcm = Vec::with_capacity(original.len() + gaps.len() * 1024);
+    let mut start = 0;
+    for &(offset, blocks, _) in gaps {
+        let end = offset as usize * 2;
+        pcm.extend_from_slice(&original[start..end]);
+        pcm.resize(pcm.len() + blocks as usize * 64, 0);
+        start = end;
+    }
+    pcm.extend_from_slice(&original[start..]);
+    std::borrow::Cow::Owned(pcm)
+}
+
+#[test]
+fn two_ring_gaps_only_pad_hex_input() {
+    let take = Take {
+        pcm: vec![1, 2, 3, 4, 5, 6],
+        gaps: vec![(1, 16, 9671), (2, 16, 9671)],
+        ..Default::default()
+    };
+    let padded = hex_pcm(&take.pcm, &take.gaps);
+    assert_eq!(
+        &*padded,
+        [&[1, 2][..], &[0; 1024], &[3, 4], &[0; 1024], &[5, 6]].concat()
+    );
+    assert_eq!(take.pcm, [1, 2, 3, 4, 5, 6]);
+}
+
 pub fn process(mut take: Take, raw: bool) -> Completed {
     let start = Instant::now();
     let result = if raw {
@@ -65,7 +97,11 @@ pub fn process(mut take: Take, raw: bool) -> Completed {
     } else {
         Some(match take.rejected {
             Some(e) => Err(e.to_owned()),
-            None => dictate(&take.pcm, take.trim, take.metadata.as_mut()),
+            None => dictate(
+                &hex_pcm(&take.pcm, &take.gaps),
+                take.trim,
+                take.metadata.as_mut(),
+            ),
         })
     };
     if let Some(data) = take.metadata.as_mut() {

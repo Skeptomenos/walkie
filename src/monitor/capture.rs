@@ -176,7 +176,13 @@ fn idle_floor_only_stops_a_silent_open_grip() {
 }
 
 fn rejection(meter: &Meter) -> Option<&'static str> {
-    if meter.sequence_errors != 0 || meter.timing_errors != 0 {
+    // A single missed DMA ring is 16 blocks (~9.1 ms). Never interpolate
+    // packet loss, backwards timestamps or an unbounded series of gaps.
+    if meter.sequence_errors != 0
+        || meter.timing_errors > 2
+        || meter.timing_errors as usize != meter.gaps.len()
+        || meter.gaps.iter().any(|&(_, lost, _)| lost != 16)
+    {
         Some("USB-Aussetzer · bitte wiederholen")
     } else if meter.seconds() < 0.25 || meter.peak <= 10 || meter.rms_db().is_none() {
         Some("Zu kurz oder stumm · Regler prüfen")
@@ -204,6 +210,20 @@ fn beyond_one_minute_survives_but_gaps_still_fail() {
     assert!(meter.seconds() > 120.);
     meter.timing_errors = 1;
     assert!(rejection(&meter).unwrap().contains("USB-Aussetzer"));
+    meter.gaps.push((128, 16, 9671));
+    assert_eq!(rejection(&meter), None);
+    meter.gaps.push((512, 16, 9671));
+    meter.timing_errors = 2;
+    assert_eq!(rejection(&meter), None);
+    meter.sequence_errors = 1;
+    assert!(rejection(&meter).is_some());
+    meter.sequence_errors = 0;
+    meter.gaps[1].1 = 32;
+    assert!(rejection(&meter).is_some());
+    meter.gaps[1].1 = 16;
+    meter.gaps.push((768, 16, 9671));
+    meter.timing_errors = 3;
+    assert!(rejection(&meter).is_some());
 }
 
 fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::audio::Take> {
@@ -267,6 +287,7 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
                 "peak_pcm":meter.peak,"rms_dbfs":meter.rms_db(),"clipped":meter.clipped,
                 "packets":meter.packets,"sequence_errors":meter.sequence_errors,
                 "timing_errors":meter.timing_errors,"estimated_missing_blocks":meter.missing_blocks,
+                "gap_columns":["sample_offset","estimated_missing_blocks","delta_us"],"gaps":meter.gaps,
                 "led_profile":crate::controls::PROFILES[job.profile],
                 "led_rules":crate::lights::rules(job.led),
                 "led_readback":"PWM enable bits, not optical. Bit 0 = lamp 1. FX 1 unknown; FX valid mask 14, SAM valid mask 15. Commands ignored when manual=0.",
@@ -276,6 +297,7 @@ fn record(port: &mut Port, job: &Request, wake: &rune::Waker) -> Result<crate::a
             return Ok(crate::audio::Take {
                 trim: super::trim_percent(meter.trim),
                 pcm,
+                gaps: meter.gaps,
                 metadata,
                 rejected,
             });

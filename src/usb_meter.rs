@@ -11,6 +11,8 @@ pub struct Meter {
     pub sequence_errors: u32,
     pub timing_errors: u32,
     pub missing_blocks: u64,
+    // (sample offset in original PCM, estimated missing blocks, timestamp delta in µs)
+    pub gaps: Vec<(u64, u64, u32)>,
     pub clipped: u64,
     pub peak: u16,
     pub window_peak: u16,
@@ -50,7 +52,7 @@ impl Meter {
         self.max_grip = self.max_grip.max(packet[10]);
         self.buttons |= packet[11];
         self.trim = trim;
-        for block in packet[16..].as_chunks::<68>().0 {
+        for (index, block) in packet[16..].as_chunks::<68>().0.iter().enumerate() {
             let stamp = u32::from_le_bytes(block[..4].try_into().unwrap());
             if let Some(previous) = self.previous.replace(stamp) {
                 let delta = stamp.wrapping_sub(previous);
@@ -58,9 +60,18 @@ impl Meter {
                 // detect a reader that fell a full buffer behind the device.
                 if !(285..=853).contains(&delta) {
                     self.timing_errors += 1;
-                    if delta < i32::MAX as u32 {
-                        self.missing_blocks +=
-                            ((u64::from(delta) * 9 + 2560) / 5120).saturating_sub(1);
+                    let lost = if delta < i32::MAX as u32 {
+                        ((u64::from(delta) * 9 + 2560) / 5120).saturating_sub(1)
+                    } else {
+                        0
+                    };
+                    self.missing_blocks += lost;
+                    if self.gaps.len() < 256 {
+                        self.gaps.push((
+                            u64::from(self.packets) * 128 + index as u64 * 32,
+                            lost,
+                            delta,
+                        ));
                     }
                 }
             }
@@ -104,6 +115,15 @@ mod tests {
             p[j + 4..j + 6].copy_from_slice(&i16::MIN.to_le_bytes());
         }
         p
+    }
+    #[test]
+    fn ring_gap_offset_is_relative_to_original_audio() {
+        let mut m = Meter::default();
+        m.push(&fixture(0, 0)).unwrap();
+        m.push(&fixture(1, 2276 + 9102)).unwrap();
+        m.push(&fixture(2, 4552 + 18204)).unwrap();
+        assert_eq!(m.gaps, [(128, 16, 9671), (256, 16, 9671)]);
+        assert_eq!(m.sequence_errors, 0);
     }
     #[test]
     fn white_lights_do_not_change_the_sample_slot() {
